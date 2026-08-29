@@ -141,11 +141,11 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
     return target
 
 
-def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None) -> float:
+def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None, help_text: str | None = None) -> float:
     if key is None:
-        raw_value = container.text_input(label, value=str(value))
+        raw_value = container.text_input(label, value=str(value), help=help_text)
     else:
-        raw_value = container.text_input(label, key=key)
+        raw_value = container.text_input(label, key=key, help=help_text)
     try:
         parsed = sanitize_numeric_input(raw_value)
     except (TypeError, ValueError):
@@ -160,33 +160,39 @@ def numeric_input(container: Any, label: str, value: float, *, min_value: float 
 def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
     currencies = currency_options(st.session_state.config)
     with st.expander(f"{person['name']} · {len(person['accounts'])} account(s)", expanded=person_index == 0):
-        person["name"] = st.text_input("Person name", key=f"person_name_{person_index}")
-        person["current_age"] = int(numeric_input(st, "Current age", float(person["current_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"current_age_{person_index}"))
-        income_columns = st.columns([1.3, 0.9, 1.2, 1.3, 0.9])
-        person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}")
-        person["base_income_currency"] = income_columns[1].selectbox("Currency", currencies, key=f"base_income_currency_{person_index}")
-        person["income_growth"] = numeric_input(income_columns[2], "Income growth", float(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH)), min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}")
-        person["annual_expense_pre_retirement"] = numeric_input(income_columns[3], "Pre-ret. expense", float(person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}")
-        person["annual_expense_post_retirement"] = numeric_input(st, "Post-ret. expense", float(person.get("annual_expense_post_retirement", person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_post_retirement_{person_index}")
+        person["name"] = st.text_input("Person name", key=f"person_name_{person_index}", help="Display name for this person in the plan.")
+
+        age_columns = st.columns([1, 1])
+        person["current_age"] = int(numeric_input(age_columns[0], "Current age", float(person["current_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"current_age_{person_index}", help_text="Age today before the projection starts."))
+        person["retirement_age"] = int(numeric_input(age_columns[1], "Retirement age", float(person["retirement_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"retirement_age_{person_index}", help_text="Age at which this person enters retirement for spending and return assumptions."))
+
+        income_columns = st.columns([1.3, 0.8, 1.2])
+        person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}", help_text="Annual pre-tax income in the selected currency before any growth adjustments.")
+        person["base_income_currency"] = income_columns[1].selectbox("Income currency", currencies, key=f"base_income_currency_{person_index}", help="Currency used for the person’s annual income.")
+        person["income_growth"] = numeric_input(income_columns[2], "Income growth", float(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH)), min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}", help_text="Annual percentage growth applied to income before retirement.")
+
+        expense_columns = st.columns([1.2, 1.2, 0.8])
+        person["annual_expense_pre_retirement"] = numeric_input(expense_columns[0], "Pre-ret. expense", float(person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}", help_text="Annual spending before retirement in the selected currency.")
+        person["annual_expense_post_retirement"] = numeric_input(expense_columns[1], "Post-ret. expense", float(person.get("annual_expense_post_retirement", person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_post_retirement_{person_index}", help_text="Annual spending after retirement in the selected currency.")
         person["annual_expense"] = person["annual_expense_pre_retirement"]
-        person["annual_expense_currency"] = income_columns[4].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}")
-        person["retirement_age"] = int(numeric_input(st, "Retirement age", float(person["retirement_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"retirement_age_{person_index}"))
-        person["tax_bracket"] = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}")
+        person["annual_expense_currency"] = expense_columns[2].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}", help="Currency used for both pre- and post-retirement annual expense amounts.")
+
+        person["tax_bracket"] = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}", help="Tax bracket preset used for the person’s tax calculation.")
         st.caption("Tax brackets are maintained in code and selected per person.")
 
         st.markdown("**Accounts**")
         for account_index, account in enumerate(person["accounts"]):
             columns = st.columns([1.3, 1.1, 0.9, 1.1, 1.1, 0.35])
-            account["name"] = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}")
-            account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}")
-            account["currency"] = columns[2].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}")
-            account["return_rate_pre_retirement"] = numeric_input(columns[3], "Pre-ret.", float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}")
-            account["return_rate_post_retirement"] = numeric_input(columns[4], "Post-ret.", float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}")
+            account["name"] = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}", help="Friendly name for this account.")
+            account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}", help_text="Current balance in the selected currency.")
+            account["currency"] = columns[2].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}", help="Currency used for this account’s balance.")
+            account["return_rate_pre_retirement"] = numeric_input(columns[3], "Pre-ret.", float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}", help_text="Nominal annual return while the person is still working.")
+            account["return_rate_post_retirement"] = numeric_input(columns[4], "Post-ret.", float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}", help_text="Nominal annual return after retirement begins.")
             account["return_rate"] = account["return_rate_pre_retirement"]
-            if columns[5].button("×", key=f"remove_account_{person_index}_{account_index}"):
+            if columns[5].button("×", key=f"remove_account_{person_index}_{account_index}", help="Remove this account from the plan."):
                 person["accounts"].pop(account_index)
                 st.rerun()
-        if st.button("Add account", key=f"add_account_{person_index}"):
+        if st.button("Add account", key=f"add_account_{person_index}", help="Create another account for this person."):
             person["accounts"].append({"name": "New account", "balance": constants.UI_MIN_MONEY, "currency": currencies[0], "return_rate": constants.DEFAULT_EXPECTED_RETURN, "return_rate_pre_retirement": constants.DEFAULT_EXPECTED_RETURN, "return_rate_post_retirement": constants.DEFAULT_EXPECTED_RETURN})
             st.rerun()
 
