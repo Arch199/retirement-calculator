@@ -307,7 +307,7 @@ def main() -> None:
         )
     st.altair_chart(chart, width="stretch")
     currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
-    st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), use_container_width=True, hide_index=True)
+    st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
 
     st.subheader("Current holdings")
     holdings = account_summary(config)
@@ -317,9 +317,9 @@ def main() -> None:
         holdings_grouping = st.selectbox("Holdings grouping", ["Person", "Account"])
         if holdings_grouping == "Person":
             display_holdings = holdings.groupby("Person", as_index=False)["Balance"].sum().rename(columns={"Balance": "Total balance"})
-            st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), use_container_width=True, hide_index=True)
+            st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), width="stretch", hide_index=True)
         else:
-            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}"}), use_container_width=True, hide_index=True)
+            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}"}), width="stretch", hide_index=True)
 
 
 if __name__ == "__main__":
