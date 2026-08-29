@@ -54,7 +54,7 @@ def test_sync_session_state_from_config_updates_widget_values() -> None:
     assert state["inflation_rate"] == "0.04"
     assert state["current_age_0"] == "35"
     assert state["base_income_0"] == "123456"
-    assert state["annual_expense_0"] == "45678"
+    assert state["annual_expense_0"] == "45678.0"
     assert state["retirement_age_0"] == "65"
     assert state["balance_0_0"] == "54321.0"
     assert state["return_rate_0_0"] == "0.07"
@@ -144,6 +144,25 @@ def test_account_uses_separate_rates_before_and_after_retirement() -> None:
 
     assert projection.iloc[1]["Portfolio"] == pytest.approx(110.0)
     assert projection.iloc[2]["Portfolio"] == pytest.approx(115.5)
+
+
+def test_people_use_separate_pre_and_post_retirement_expenses() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 1
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 41,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 50.0,
+        "annual_expense_post_retirement": 200.0,
+        "income_growth": 0.0,
+    })
+    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
+
+    projection = project_retirement(config)
+
+    assert projection.iloc[1]["Withdrawal"] == pytest.approx(206.0)
+    assert projection.iloc[1]["Portfolio"] == pytest.approx(773.4)
 
 
 def test_working_year_income_tax_is_calculated_on_gross_income() -> None:

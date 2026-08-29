@@ -74,6 +74,8 @@ def default_config() -> dict[str, Any]:
                 "base_income": DEFAULT_BASE_INCOME,
                 "base_income_currency": DEFAULT_CURRENCY,
                 "annual_expense": DEFAULT_ANNUAL_EXPENSE,
+                "annual_expense_pre_retirement": DEFAULT_ANNUAL_EXPENSE,
+                "annual_expense_post_retirement": DEFAULT_ANNUAL_EXPENSE,
                 "annual_expense_currency": DEFAULT_CURRENCY,
                 "income_growth": DEFAULT_INCOME_GROWTH,
                 "retirement_age": DEFAULT_RETIREMENT_AGE,

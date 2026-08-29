@@ -49,6 +49,14 @@ def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
             person["base_income"] = legacy_base if person_index == 0 else constants.DEFAULT_BASE_INCOME
         person.setdefault("base_income_currency", legacy_base_currency)
         person.setdefault("annual_expense", legacy_expense)
+        legacy_expense_value = person.get("annual_expense")
+        if legacy_expense_value is not None:
+            if "annual_expense_pre_retirement" not in person or float(person.get("annual_expense_pre_retirement", 0.0)) == 0.0:
+                person["annual_expense_pre_retirement"] = float(legacy_expense_value)
+            if "annual_expense_post_retirement" not in person or float(person.get("annual_expense_post_retirement", 0.0)) == 0.0:
+                person["annual_expense_post_retirement"] = float(legacy_expense_value)
+        person.setdefault("annual_expense_pre_retirement", person.get("annual_expense", legacy_expense))
+        person.setdefault("annual_expense_post_retirement", person.get("annual_expense", legacy_expense))
         person.setdefault("annual_expense_currency", legacy_expense_currency)
         person.setdefault("income_growth", constants.DEFAULT_INCOME_GROWTH)
         person.setdefault("retirement_age", legacy_retirement_age)
@@ -120,7 +128,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
             for person in people
         }
         person_expense = {
-            person["name"]: to_usd(float(person.get("annual_expense", 0.0)), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
+            person["name"]: to_usd(float(person.get("annual_expense_post_retirement" if retired_people[person["name"]] else "annual_expense_pre_retirement", person.get("annual_expense", 0.0))), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
             for person in people
         }
         income_need = sum(person_expense[name] for name, retired in retired_people.items() if retired)
@@ -132,7 +140,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                     if retired_people[person["name"]]:
                         continue
                     annual_income = person_income[person["name"]]
-                    annual_expense = person_expense[person["name"]]
+                    annual_expense = to_usd(float(person.get("annual_expense_pre_retirement", person.get("annual_expense", 0.0))), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
                     brackets = [
                         {
                             **bracket,

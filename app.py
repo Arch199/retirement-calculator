@@ -79,6 +79,7 @@ def widget_state_keys(config: dict[str, Any]) -> list[str]:
                 f"base_income_currency_{person_index}",
                 f"income_growth_{person_index}",
                 f"annual_expense_{person_index}",
+                f"annual_expense_post_retirement_{person_index}",
                 f"annual_expense_currency_{person_index}",
                 f"retirement_age_{person_index}",
                 f"tax_bracket_{person_index}",
@@ -99,6 +100,7 @@ def widget_state_keys(config: dict[str, Any]) -> list[str]:
 
 
 def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
+    config = calculator.prepare_config(config)
     target = st.session_state if state is None else state
     widget_keys = widget_state_keys(config)
 
@@ -117,7 +119,8 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
         values[f"base_income_{person_index}"] = str(person.get("base_income", constants.DEFAULT_BASE_INCOME))
         values[f"base_income_currency_{person_index}"] = person.get("base_income_currency", constants.DEFAULT_CURRENCY)
         values[f"income_growth_{person_index}"] = str(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH))
-        values[f"annual_expense_{person_index}"] = str(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))
+        values[f"annual_expense_{person_index}"] = str(person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)))
+        values[f"annual_expense_post_retirement_{person_index}"] = str(person.get("annual_expense_post_retirement", person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))))
         values[f"annual_expense_currency_{person_index}"] = person.get("annual_expense_currency", person.get("base_income_currency", constants.DEFAULT_CURRENCY))
         values[f"retirement_age_{person_index}"] = str(person.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE))
         values[f"tax_bracket_{person_index}"] = person.get("tax_bracket", constants.DEFAULT_TAX_BRACKET)
@@ -163,7 +166,9 @@ def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
         person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}")
         person["base_income_currency"] = income_columns[1].selectbox("Currency", currencies, key=f"base_income_currency_{person_index}")
         person["income_growth"] = numeric_input(income_columns[2], "Income growth", float(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH)), min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}")
-        person["annual_expense"] = numeric_input(income_columns[3], "Annual expense", float(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}")
+        person["annual_expense_pre_retirement"] = numeric_input(income_columns[3], "Pre-ret. expense", float(person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}")
+        person["annual_expense_post_retirement"] = numeric_input(st, "Post-ret. expense", float(person.get("annual_expense_post_retirement", person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)))), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_post_retirement_{person_index}")
+        person["annual_expense"] = person["annual_expense_pre_retirement"]
         person["annual_expense_currency"] = income_columns[4].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}")
         person["retirement_age"] = int(numeric_input(st, "Retirement age", float(person["retirement_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"retirement_age_{person_index}"))
         person["tax_bracket"] = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}")
