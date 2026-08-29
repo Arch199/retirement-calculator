@@ -7,14 +7,7 @@ import altair as alt
 import streamlit as st
 
 import constants
-from calculator import (
-    account_summary,
-    currency_options,
-    default_config,
-    prepare_config,
-    project_retirement,
-    progressive_tax,
-)
+import calculator
 
 TAX_BRACKETS = constants.TAX_BRACKETS
 
@@ -25,6 +18,17 @@ def money(value: float, currency: str) -> str:
 
 def format_portfolio_tooltip(value: float, currency: str) -> str:
     return f"{currency} {value:,.0f}"
+
+
+def currency_options(config: dict[str, Any]) -> list[str]:
+    used = {config.get("display_currency", constants.DEFAULT_CURRENCY)}
+    used.update(config.get("currencies", constants.DEFAULT_CURRENCIES))
+    for person in config["people"]:
+        for key in ("base_income_currency", "annual_expense_currency"):
+            used.add(person.get(key, constants.DEFAULT_CURRENCY))
+        for account in person["accounts"]:
+            used.add(account.get("currency", constants.DEFAULT_CURRENCY))
+    return sorted(used)
 
 
 def build_portfolio_chart(data: Any, *, currency: str, group_by: bool = False) -> alt.Chart:
@@ -175,8 +179,8 @@ def main() -> None:
     st.title("Retirement Calculator")
     st.caption("A configurable long-range view of income, taxes, and portfolio durability.")
     if "config" not in st.session_state:
-        st.session_state.config = default_config()
-    config = prepare_config(st.session_state.config)
+        st.session_state.config = constants.default_config()
+    config = calculator.prepare_config(st.session_state.config)
     sync_session_state_from_config(config, st.session_state)
     assumptions = config["assumptions"]
     currencies = currency_options(config)
@@ -196,7 +200,7 @@ def main() -> None:
         st.header("Plan files")
         uploaded = st.file_uploader("Load JSON plan", type="json")
         if uploaded is not None and st.button("Load uploaded plan"):
-            loaded_config = prepare_config(json.load(uploaded))
+            loaded_config = calculator.prepare_config(json.load(uploaded))
             for key in widget_state_keys(loaded_config):
                 st.session_state.pop(key, None)
             st.session_state.config = loaded_config
@@ -215,9 +219,9 @@ def main() -> None:
         st.rerun()
 
     projection_view = st.selectbox("Projection grouping", ["Overall", "Person", "Account"])
-    overall_projection = project_retirement(config)
-    projection = overall_projection if projection_view == "Overall" else project_retirement(config, group_by=projection_view)
-    total_balance = account_summary(config)["Balance"].sum()
+    overall_projection = calculator.project_retirement(config)
+    projection = overall_projection if projection_view == "Overall" else calculator.project_retirement(config, group_by=projection_view)
+    total_balance = calculator.account_summary(config)["Balance"].sum()
     ending_balance = float(overall_projection.iloc[-1]["Portfolio"])
     total_accounts = sum(len(person["accounts"]) for person in config["people"])
     metrics = st.columns(4)
@@ -232,12 +236,12 @@ def main() -> None:
         chart = build_portfolio_chart(projection[["Year", "Portfolio"]].copy(), currency=display_currency)
     else:
         chart = build_portfolio_chart(projection[["Year", "Group", "Portfolio"]].copy(), currency=display_currency, group_by=True)
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width='stretch')
     currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
     st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
 
     st.subheader("Current holdings")
-    holdings = account_summary(config)
+    holdings = calculator.account_summary(config)
     if holdings.empty:
         st.info("Add an account to see holdings rollups.")
     else:

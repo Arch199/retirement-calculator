@@ -1,18 +1,9 @@
 import pandas as pd
 import pytest
 
-from app import (
-    TAX_BRACKETS,
-    build_portfolio_chart,
-    default_config,
-    format_portfolio_tooltip,
-    progressive_tax,
-    project_retirement,
-    sanitize_numeric_input,
-    sync_session_state_from_config,
-    widget_state_keys,
-)
-
+from constants import *
+from calculator import *
+from app import *
 
 def test_format_portfolio_tooltip_uses_thousands_separators() -> None:
     assert format_portfolio_tooltip(1234567.89, "USD") == "USD 1,234,568"

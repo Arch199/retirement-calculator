@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from typing import Any
+
 
 TAX_BRACKETS = {
     "US federal 2026": [
@@ -53,3 +56,36 @@ UI_MIN_AGE = 0
 UI_MAX_AGE = 120
 UI_MIN_EXCHANGE_RATE = 0.000001
 UI_EXCHANGE_RATE_STEP = 0.01
+
+def default_config() -> dict[str, Any]:
+    return {
+        "assumptions": {
+            "inflation_rate": DEFAULT_INFLATION_RATE,
+            "life_expectancy": DEFAULT_LIFE_EXPECTANCY,
+            "years": DEFAULT_PROJECTION_YEARS,
+            "starting_year": DEFAULT_STARTING_YEAR,
+        },
+        "display_currency": DEFAULT_CURRENCY,
+        "currencies": deepcopy(DEFAULT_CURRENCIES),
+        "people": [
+            {
+                "name": "Primary",
+                "current_age": DEFAULT_CURRENT_AGE,
+                "base_income": DEFAULT_BASE_INCOME,
+                "base_income_currency": DEFAULT_CURRENCY,
+                "annual_expense": DEFAULT_ANNUAL_EXPENSE,
+                "annual_expense_currency": DEFAULT_CURRENCY,
+                "income_growth": DEFAULT_INCOME_GROWTH,
+                "retirement_age": DEFAULT_RETIREMENT_AGE,
+                "tax_bracket": DEFAULT_TAX_BRACKET,
+                "accounts": [
+                    {
+                        "name": DEFAULT_ACCOUNT_NAME,
+                        "balance": DEFAULT_PORTFOLIO,
+                        "currency": DEFAULT_CURRENCY,
+                        "return_rate": DEFAULT_EXPECTED_RETURN,
+                    }
+                ],
+            }
+        ],
+    }

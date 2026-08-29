@@ -8,40 +8,6 @@ import pandas as pd
 import constants
 
 
-def default_config() -> dict[str, Any]:
-    return {
-        "assumptions": {
-            "inflation_rate": constants.DEFAULT_INFLATION_RATE,
-            "life_expectancy": constants.DEFAULT_LIFE_EXPECTANCY,
-            "years": constants.DEFAULT_PROJECTION_YEARS,
-            "starting_year": constants.DEFAULT_STARTING_YEAR,
-        },
-        "display_currency": constants.DEFAULT_CURRENCY,
-        "currencies": deepcopy(constants.DEFAULT_CURRENCIES),
-        "people": [
-            {
-                "name": "Primary",
-                "current_age": constants.DEFAULT_CURRENT_AGE,
-                "base_income": constants.DEFAULT_BASE_INCOME,
-                "base_income_currency": constants.DEFAULT_CURRENCY,
-                "annual_expense": constants.DEFAULT_ANNUAL_EXPENSE,
-                "annual_expense_currency": constants.DEFAULT_CURRENCY,
-                "income_growth": constants.DEFAULT_INCOME_GROWTH,
-                "retirement_age": constants.DEFAULT_RETIREMENT_AGE,
-                "tax_bracket": constants.DEFAULT_TAX_BRACKET,
-                "accounts": [
-                    {
-                        "name": constants.DEFAULT_ACCOUNT_NAME,
-                        "balance": constants.DEFAULT_PORTFOLIO,
-                        "currency": constants.DEFAULT_CURRENCY,
-                        "return_rate": constants.DEFAULT_EXPECTED_RETURN,
-                    }
-                ],
-            }
-        ],
-    }
-
-
 def progressive_tax(income: float, brackets: list[dict[str, Any]]) -> float:
     """Return tax for income using ordered upper bounds and marginal rates."""
     taxable = max(0.0, income)
@@ -55,17 +21,6 @@ def progressive_tax(income: float, brackets: list[dict[str, Any]]) -> float:
         if taxable <= upper_bound:
             break
     return tax
-
-
-def currency_options(config: dict[str, Any]) -> list[str]:
-    used = {config.get("display_currency", constants.DEFAULT_CURRENCY)}
-    used.update(config.get("currencies", constants.DEFAULT_CURRENCIES))
-    for person in config["people"]:
-        for key in ("base_income_currency", "annual_expense_currency"):
-            used.add(person.get(key, constants.DEFAULT_CURRENCY))
-        for account in person["accounts"]:
-            used.add(account.get("currency", constants.DEFAULT_CURRENCY))
-    return sorted(used)
 
 
 def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
