@@ -1,6 +1,20 @@
+import pandas as pd
 import pytest
 
-from app import TAX_BRACKETS, default_config, progressive_tax, project_retirement, sanitize_numeric_input
+from app import TAX_BRACKETS, build_portfolio_chart, default_config, format_portfolio_tooltip, progressive_tax, project_retirement, sanitize_numeric_input
+
+
+def test_format_portfolio_tooltip_uses_thousands_separators() -> None:
+    assert format_portfolio_tooltip(1234567.89, "USD") == "USD 1,234,568"
+    assert format_portfolio_tooltip(5000.0, "HKD") == "HKD 5,000"
+
+
+def test_build_portfolio_chart_uses_nearest_hover_and_nonzero_scale() -> None:
+    chart = build_portfolio_chart(pd.DataFrame([[2025, 1000.0]], columns=["Year", "Portfolio"]), currency="USD")
+
+    chart_spec = chart.to_dict()
+    assert chart_spec["encoding"]["y"]["scale"]["zero"] is False
+    assert any(param.get("select", {}).get("nearest") is True for param in chart_spec.get("params", []))
 
 
 def test_sanitize_numeric_input_strips_whitespace_and_commas() -> None:

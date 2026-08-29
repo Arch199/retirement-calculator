@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import altair as alt
 import streamlit as st
 
 import constants
@@ -20,6 +21,33 @@ TAX_BRACKETS = constants.TAX_BRACKETS
 
 def money(value: float, currency: str) -> str:
     return f"{currency} {value:,.0f}"
+
+
+def format_portfolio_tooltip(value: float, currency: str) -> str:
+    return f"{currency} {value:,.0f}"
+
+
+def build_portfolio_chart(data: Any, *, currency: str, group_by: bool = False) -> alt.Chart:
+    x_field = "Year:O"
+    y_field = "Portfolio:Q"
+    selection = alt.selection_point(
+        nearest=True,
+        on="pointerover",
+        empty="none",
+    )
+    tooltip_fields = [
+        alt.Tooltip("Year:O", title="Year"),
+        alt.Tooltip("Portfolio:Q", title=f"Portfolio ({currency})", format=",.0f"),
+    ]
+    base = alt.Chart(data).mark_line(point=True).encode(
+        x=alt.X(x_field, title="Year"),
+        y=alt.Y(y_field, title="Portfolio value", scale=alt.Scale(zero=False), axis=alt.Axis(format=",.0f")),
+        tooltip=tooltip_fields,
+    )
+    if group_by:
+        tooltip_fields.insert(1, alt.Tooltip("Group:N", title="Group"))
+        base = base.encode(color="Group:N")
+    return base.add_params(selection).interactive()
 
 
 def sanitize_numeric_input(value: Any) -> float:
@@ -133,9 +161,10 @@ def main() -> None:
 
     st.subheader("Portfolio projection")
     if projection_view == "Overall":
-        st.line_chart(projection.set_index("Year")["Portfolio"], y_label="Portfolio value", x_label="Year")
+        chart = build_portfolio_chart(projection[["Year", "Portfolio"]].copy(), currency=display_currency)
     else:
-        st.line_chart(projection.pivot(index="Year", columns="Group", values="Portfolio"), y_label="Portfolio value", x_label="Year")
+        chart = build_portfolio_chart(projection[["Year", "Group", "Portfolio"]].copy(), currency=display_currency, group_by=True)
+    st.altair_chart(chart, use_container_width=True)
     currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
     st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
 

@@ -36,7 +36,7 @@ Before changing logic, add or update a failing regression test that captures the
 Run the suite with:
 
 ```powershell
-python -m pytest -q
+./.venv/Scripts/python -m pytest -q
 ```
 
 Use pytest tests for smoke checks. Do not replace them with ad hoc `python -c` assertions, notebook cells, or other manual checks. If a behavior is being validated, it belongs in a test file, not in a one-off terminal command.
