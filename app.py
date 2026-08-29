@@ -91,6 +91,8 @@ def widget_state_keys(config: dict[str, Any]) -> list[str]:
                     f"balance_{person_index}_{account_index}",
                     f"account_currency_{person_index}_{account_index}",
                     f"return_rate_{person_index}_{account_index}",
+                    f"return_rate_pre_retirement_{person_index}_{account_index}",
+                    f"return_rate_post_retirement_{person_index}_{account_index}",
                 ]
             )
     return keys
@@ -123,7 +125,12 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
             values[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
             values[f"balance_{person_index}_{account_index}"] = str(account.get("balance", constants.UI_MIN_MONEY))
             values[f"account_currency_{person_index}_{account_index}"] = account.get("currency", constants.DEFAULT_CURRENCY)
-            values[f"return_rate_{person_index}_{account_index}"] = str(account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))
+            legacy_return_rate = account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)
+            pre_ret = account.get("return_rate_pre_retirement", legacy_return_rate)
+            post_ret = account.get("return_rate_post_retirement", pre_ret)
+            values[f"return_rate_{person_index}_{account_index}"] = str(legacy_return_rate)
+            values[f"return_rate_pre_retirement_{person_index}_{account_index}"] = str(pre_ret)
+            values[f"return_rate_post_retirement_{person_index}_{account_index}"] = str(post_ret)
 
     for key in widget_keys:
         if key not in target:
@@ -164,16 +171,18 @@ def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
 
         st.markdown("**Accounts**")
         for account_index, account in enumerate(person["accounts"]):
-            columns = st.columns([1.3, 1.1, 0.9, 1, 0.35])
+            columns = st.columns([1.3, 1.1, 0.9, 1.1, 1.1, 0.35])
             account["name"] = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}")
             account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}")
             account["currency"] = columns[2].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}")
-            account["return_rate"] = numeric_input(columns[3], "Return rate", float(account["return_rate"]), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_{person_index}_{account_index}")
-            if columns[4].button("×", key=f"remove_account_{person_index}_{account_index}"):
+            account["return_rate_pre_retirement"] = numeric_input(columns[3], "Pre-ret.", float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}")
+            account["return_rate_post_retirement"] = numeric_input(columns[4], "Post-ret.", float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}")
+            account["return_rate"] = account["return_rate_pre_retirement"]
+            if columns[5].button("×", key=f"remove_account_{person_index}_{account_index}"):
                 person["accounts"].pop(account_index)
                 st.rerun()
         if st.button("Add account", key=f"add_account_{person_index}"):
-            person["accounts"].append({"name": "New account", "balance": constants.UI_MIN_MONEY, "currency": currencies[0], "return_rate": constants.DEFAULT_EXPECTED_RETURN})
+            person["accounts"].append({"name": "New account", "balance": constants.UI_MIN_MONEY, "currency": currencies[0], "return_rate": constants.DEFAULT_EXPECTED_RETURN, "return_rate_pre_retirement": constants.DEFAULT_EXPECTED_RETURN, "return_rate_post_retirement": constants.DEFAULT_EXPECTED_RETURN})
             st.rerun()
 
 
@@ -253,7 +262,7 @@ def main() -> None:
             display_holdings = holdings.groupby("Person", as_index=False)["Balance"].sum().rename(columns={"Balance": "Total balance"})
             st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), width="stretch", hide_index=True)
         else:
-            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}"}), width="stretch", hide_index=True)
+            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}", "Post-retirement return rate": "{:.1%}"}), width="stretch", hide_index=True)
 
 
 if __name__ == "__main__":

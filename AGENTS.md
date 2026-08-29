@@ -31,7 +31,9 @@ This repository contains a single-file Streamlit retirement calculator in `app.p
 
 Tests are in `tests/test_calculator.py` and use pytest. Add or update focused tests for every calculation or configuration behavior change.
 
-Before changing logic, add or update a failing regression test that captures the required behavior. After the fix, rerun the relevant pytest tests to confirm the behavior.
+MANDATORY TDD RULE: do not change calculator logic before a failing regression test exists. If a feature or bug fix is requested, add or update the pytest case first, run the relevant test to confirm it fails for the expected reason, then implement the minimal fix, then rerun the relevant pytest tests to confirm the behavior.
+
+This is not optional. A patch without a corresponding regression test is considered incomplete.
 
 Run the suite with:
 

@@ -124,6 +124,28 @@ def test_account_returns_are_applied_independently() -> None:
     assert projection.iloc[1]["Portfolio"] == pytest.approx(210.0)
 
 
+def test_account_uses_separate_rates_before_and_after_retirement() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 2
+    config["people"][0].update({
+        "current_age": 39,
+        "retirement_age": 41,
+        "base_income": 0.0,
+        "annual_expense": 0.0,
+        "income_growth": 0.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 100.0,
+        "return_rate_pre_retirement": 0.10,
+        "return_rate_post_retirement": 0.05,
+    })
+
+    projection = project_retirement(config)
+
+    assert projection.iloc[1]["Portfolio"] == pytest.approx(110.0)
+    assert projection.iloc[2]["Portfolio"] == pytest.approx(115.5)
+
+
 def test_working_year_income_tax_is_calculated_on_gross_income() -> None:
     config = default_config()
     config["assumptions"]["years"] = 1

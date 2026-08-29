@@ -57,7 +57,20 @@ def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
             person["tax_bracket"] = constants.DEFAULT_TAX_BRACKET
         for account in person["accounts"]:
             account.setdefault("currency", constants.DEFAULT_CURRENCY)
-            account.setdefault("return_rate", account.get("return", constants.DEFAULT_EXPECTED_RETURN))
+            legacy_return_rate = account.get("return_rate")
+            if legacy_return_rate is not None and (
+                "return_rate_pre_retirement" not in account
+                or float(account.get("return_rate_pre_retirement", constants.DEFAULT_EXPECTED_RETURN)) == constants.DEFAULT_EXPECTED_RETURN
+            ):
+                account["return_rate_pre_retirement"] = float(legacy_return_rate)
+            if legacy_return_rate is not None and (
+                "return_rate_post_retirement" not in account
+                or float(account.get("return_rate_post_retirement", constants.DEFAULT_EXPECTED_RETURN)) == constants.DEFAULT_EXPECTED_RETURN
+            ):
+                account["return_rate_post_retirement"] = float(legacy_return_rate)
+            account.setdefault("return_rate_pre_retirement", account.get("pre_retirement_return_rate", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN))
+            account.setdefault("return_rate_post_retirement", account.get("post_retirement_return_rate", account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)))
+            account["return_rate"] = account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)
     return config
 
 
@@ -82,7 +95,8 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
             "person": person["name"],
             "account": account["name"],
             "balance": to_usd(float(account["balance"]), account["currency"], rates),
-            "return_rate": float(account["return_rate"]),
+            "return_rate_pre_retirement": float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))),
+            "return_rate_post_retirement": float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))),
         }
         for person in people
         for account in person["accounts"]
@@ -136,7 +150,8 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                     contributions += person_contribution
                     taxes += person_tax
             for item in account_state:
-                item["balance"] *= 1 + item["return_rate"]
+                rate = item["return_rate_post_retirement"] if retired_people[item["person"]] else item["return_rate_pre_retirement"]
+                item["balance"] *= 1 + rate
             portfolio = sum(item["balance"] for item in account_state)
             if any_retired:
                 withdrawal_need = min(income_need, portfolio)
@@ -208,7 +223,8 @@ def account_summary(config: dict[str, Any]) -> pd.DataFrame:
                     "Account": account["name"],
                     "Balance": from_usd(to_usd(float(account["balance"]), account["currency"], rates), display_currency, rates),
                     "Currency": account["currency"],
-                    "Return rate": account["return_rate"],
+                    "Return rate": account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)),
+                    "Post-retirement return rate": account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))),
                 }
             )
     return pd.DataFrame(rows)
