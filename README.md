@@ -1,4 +1,4 @@
-# Retirement Runway
+# Retirement Calculator
 
 A configurable Streamlit retirement calculator for modeling portfolio growth, income needs, inflation, dividends, withdrawals, and progressive taxes across multiple people, accounts, and currencies.
 

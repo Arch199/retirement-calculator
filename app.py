@@ -211,8 +211,8 @@ def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Retirement runway", page_icon="📈", layout="wide")
-    st.title("Retirement runway")
+    st.set_page_config(page_title="Retirement Calculator", page_icon="📈", layout="wide")
+    st.title("Retirement Calculator")
     st.caption("A configurable long-range view of income, taxes, and portfolio durability.")
     if "config" not in st.session_state:
         st.session_state.config = default_config()
