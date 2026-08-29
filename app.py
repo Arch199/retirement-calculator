@@ -7,14 +7,13 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 from constants import (
-    DEFAULT_ACCOUNT_NAME, DEFAULT_BASE_INCOME, DEFAULT_CURRENCIES, DEFAULT_CURRENCY,
-    DEFAULT_EXPECTED_RETURN, DEFAULT_EXTRA_INCOME, DEFAULT_ANNUAL_CONTRIBUTION,
-    DEFAULT_CURRENT_AGE, DEFAULT_RETIREMENT_AGE,
+    DEFAULT_ACCOUNT_NAME, DEFAULT_ANNUAL_EXPENSE, DEFAULT_BASE_INCOME, DEFAULT_CURRENCIES,
+    DEFAULT_CURRENCY, DEFAULT_EXPECTED_RETURN, DEFAULT_CURRENT_AGE, DEFAULT_INCOME_GROWTH,
     DEFAULT_INFLATION_RATE, DEFAULT_PORTFOLIO, DEFAULT_PROJECTION_YEARS,
-    DEFAULT_STARTING_YEAR, DEFAULT_TAX_BRACKET, TAX_BRACKETS, UI_EXCHANGE_RATE_STEP,
-    UI_MAX_AGE, UI_MAX_PERCENT, UI_MAX_RATE, UI_MAX_YEAR, UI_MAX_YEARS, UI_MIN_EXCHANGE_RATE,
-    UI_MIN_AGE, UI_MIN_INFLATION, UI_MIN_PERCENT, UI_MIN_RATE, UI_MIN_YEAR, UI_MIN_MONEY,
-    UI_MIN_YEARS, UI_PERCENT_STEP, UI_MONEY_STEP,
+    DEFAULT_RETIREMENT_AGE, DEFAULT_STARTING_YEAR, DEFAULT_TAX_BRACKET, TAX_BRACKETS,
+    UI_EXCHANGE_RATE_STEP, UI_MAX_AGE, UI_MAX_PERCENT, UI_MAX_RATE, UI_MAX_YEAR,
+    UI_MAX_YEARS, UI_MIN_EXCHANGE_RATE, UI_MIN_AGE, UI_MIN_INFLATION, UI_MIN_PERCENT,
+    UI_MIN_RATE, UI_MIN_YEAR, UI_MIN_MONEY, UI_MIN_YEARS, UI_PERCENT_STEP, UI_MONEY_STEP,
 )
 
 
@@ -31,8 +30,8 @@ def default_config() -> dict[str, Any]:
                 "name": "Primary",
                 "current_age": DEFAULT_CURRENT_AGE,
                 "base_income": DEFAULT_BASE_INCOME, "base_income_currency": DEFAULT_CURRENCY,
-                "extra_income": DEFAULT_EXTRA_INCOME, "extra_income_currency": DEFAULT_CURRENCY,
-                "annual_contribution": DEFAULT_ANNUAL_CONTRIBUTION, "annual_contribution_currency": DEFAULT_CURRENCY,
+                "annual_expense": DEFAULT_ANNUAL_EXPENSE, "annual_expense_currency": DEFAULT_CURRENCY,
+                "income_growth": DEFAULT_INCOME_GROWTH,
                 "retirement_age": DEFAULT_RETIREMENT_AGE,
                 "tax_bracket": DEFAULT_TAX_BRACKET,
                 "accounts": [
@@ -62,7 +61,7 @@ def currency_options(config: dict[str, Any]) -> list[str]:
     used = {config.get("display_currency", DEFAULT_CURRENCY)}
     used.update(config.get("currencies", DEFAULT_CURRENCIES))
     for person in config["people"]:
-        for key in ("base_income_currency", "extra_income_currency", "annual_contribution_currency"):
+        for key in ("base_income_currency", "annual_expense_currency"):
             used.add(person.get(key, DEFAULT_CURRENCY))
         for account in person["accounts"]:
             used.add(account.get("currency", DEFAULT_CURRENCY))
@@ -80,18 +79,16 @@ def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
     legacy_retirement_age = assumptions.get("retirement_age", DEFAULT_RETIREMENT_AGE)
     legacy_base = assumptions.get("base_income", DEFAULT_BASE_INCOME)
     legacy_base_currency = assumptions.get("base_income_currency", DEFAULT_CURRENCY)
-    legacy_extra = assumptions.get("static_extra_income", DEFAULT_EXTRA_INCOME)
-    legacy_extra_currency = assumptions.get("static_extra_income_currency", DEFAULT_CURRENCY)
+    legacy_expense = assumptions.get("annual_expense", DEFAULT_ANNUAL_EXPENSE)
+    legacy_expense_currency = assumptions.get("annual_expense_currency", DEFAULT_CURRENCY)
     for person_index, person in enumerate(config["people"]):
         person.setdefault("current_age", legacy_current_age)
         if "base_income" not in person:
-            person["base_income"] = legacy_base if person_index == 0 else DEFAULT_EXTRA_INCOME
+            person["base_income"] = legacy_base if person_index == 0 else DEFAULT_BASE_INCOME
         person.setdefault("base_income_currency", legacy_base_currency)
-        if "extra_income" not in person:
-            person["extra_income"] = legacy_extra if person_index == 0 else DEFAULT_EXTRA_INCOME
-        person.setdefault("extra_income_currency", legacy_extra_currency)
-        person.setdefault("annual_contribution", DEFAULT_ANNUAL_CONTRIBUTION)
-        person.setdefault("annual_contribution_currency", DEFAULT_CURRENCY)
+        person.setdefault("annual_expense", legacy_expense)
+        person.setdefault("annual_expense_currency", legacy_expense_currency)
+        person.setdefault("income_growth", DEFAULT_INCOME_GROWTH)
         person.setdefault("retirement_age", legacy_retirement_age)
         person.setdefault("tax_bracket", DEFAULT_TAX_BRACKET)
         if person["tax_bracket"] not in TAX_BRACKETS:
@@ -132,22 +129,34 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
         all_retired = all(retired_people.values()) if people else False
         any_retired = any(retired_people.values())
         contributions = 0.0
-        person_income = {person["name"]: (to_usd(float(person["base_income"]), person["base_income_currency"], rates) * inflation_factor + to_usd(float(person["extra_income"]), person["extra_income_currency"], rates)) for person in people}
-        income_need = sum(value for name, value in person_income.items() if retired_people[name])
+        person_income = {
+            person["name"]: to_usd(float(person["base_income"]), person["base_income_currency"], rates)
+            * ((1 + float(person.get("income_growth", 0.0))) ** year_index)
+            for person in people
+        }
+        person_expense = {
+            person["name"]: to_usd(float(person.get("annual_expense", 0.0)), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
+            for person in people
+        }
+        income_need = sum(person_expense[name] for name, retired in retired_people.items() if retired)
         withdrawal_need = income_need
         taxes = 0.0
         if year_index > 0:
             if not all_retired:
-                contributions = sum(to_usd(float(person["annual_contribution"]), person["annual_contribution_currency"], rates) for person in people if not retired_people[person["name"]])
                 for person in people:
                     if retired_people[person["name"]]:
                         continue
-                    person_contribution = to_usd(float(person["annual_contribution"]), person["annual_contribution_currency"], rates)
+                    annual_income = person_income[person["name"]]
+                    annual_expense = person_expense[person["name"]]
+                    brackets = [{**bracket, "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor} for bracket in TAX_BRACKETS[person["tax_bracket"]]]
+                    person_tax = progressive_tax(max(0.0, annual_income - annual_expense), brackets)
+                    person_contribution = max(0.0, annual_income - annual_expense - person_tax)
                     person_accounts = [item for item in account_state if item["person"] == person["name"]]
                     account_total = sum(item["balance"] for item in person_accounts)
                     for item in person_accounts:
                         share = item["balance"] / account_total if account_total else 1 / len(person_accounts) if person_accounts else 0.0
                         item["balance"] += person_contribution * share
+                    contributions += person_contribution
             for item in account_state:
                 item["balance"] *= 1 + item["return_rate"]
             portfolio = sum(item["balance"] for item in account_state)
@@ -156,8 +165,8 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                 for person in people:
                     if not retired_people[person["name"]]:
                         continue
-                    person_withdrawal = withdrawal_need * person_income[person["name"]] / income_need if income_need else 0.0
-                    brackets = [{**bracket, "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates)} for bracket in TAX_BRACKETS[person["tax_bracket"]]]
+                    person_withdrawal = withdrawal_need * person_expense[person["name"]] / income_need if income_need else 0.0
+                    brackets = [{**bracket, "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor} for bracket in TAX_BRACKETS[person["tax_bracket"]]]
                     taxes += progressive_tax(person_withdrawal, brackets)
                 withdrawal_with_tax = min(portfolio, withdrawal_need + taxes)
                 for item in account_state:
@@ -208,20 +217,44 @@ def money(value: float, currency: str) -> str:
     return f"{currency} {value:,.0f}"
 
 
+def sanitize_numeric_input(value: Any) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    cleaned = "".join(str(value).strip().split()).replace(",", "")
+    if cleaned in {"", "+", "-", ".", "+.", "-."}:
+        raise ValueError("Empty numeric input")
+    return float(cleaned)
+
+
+def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None) -> float:
+    raw_value = container.text_input(label, value=str(value), key=key)
+    try:
+        parsed = sanitize_numeric_input(raw_value)
+    except (TypeError, ValueError):
+        parsed = float(value)
+    if min_value is not None:
+        parsed = max(float(min_value), parsed)
+    if max_value is not None:
+        parsed = min(float(max_value), parsed)
+    return parsed
+
+
 def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
     currencies = currency_options(st.session_state.config)
     with st.expander(f"{person['name']} · {len(person['accounts'])} account(s)", expanded=person_index == 0):
         person["name"] = st.text_input("Person name", person["name"], key=f"person_name_{person_index}")
-        person["current_age"] = st.number_input("Current age", min_value=UI_MIN_AGE, max_value=UI_MAX_AGE, value=int(person["current_age"]), step=1, key=f"current_age_{person_index}")
-        income_columns = st.columns([1.3, 1.1, 1.3, 1.1])
-        person["base_income"] = income_columns[0].number_input("Base annual income", min_value=UI_MIN_MONEY, value=float(person["base_income"]), step=UI_MONEY_STEP, key=f"base_income_{person_index}")
+        person["current_age"] = int(numeric_input(st, "Current age", float(person["current_age"]), min_value=float(UI_MIN_AGE), max_value=float(UI_MAX_AGE), step=1.0, key=f"current_age_{person_index}"))
+        income_columns = st.columns([1.3, 0.9, 1.2, 1.3, 0.9])
+        person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(UI_MIN_MONEY), step=UI_MONEY_STEP, key=f"base_income_{person_index}")
         person["base_income_currency"] = income_columns[1].selectbox("Currency", currencies, index=currencies.index(person["base_income_currency"]), key=f"base_income_currency_{person_index}")
-        person["extra_income"] = income_columns[2].number_input("Extra annual income", min_value=UI_MIN_MONEY, value=float(person["extra_income"]), step=UI_MONEY_STEP, key=f"extra_income_{person_index}")
-        person["extra_income_currency"] = income_columns[3].selectbox("Currency", currencies, index=currencies.index(person["extra_income_currency"]), key=f"extra_income_currency_{person_index}")
-        contribution_columns = st.columns([1.3, 1.1])
-        person["annual_contribution"] = contribution_columns[0].number_input("Annual contribution", min_value=UI_MIN_MONEY, value=float(person["annual_contribution"]), step=UI_MONEY_STEP, key=f"annual_contribution_{person_index}")
-        person["annual_contribution_currency"] = contribution_columns[1].selectbox("Currency", currencies, index=currencies.index(person["annual_contribution_currency"]), key=f"annual_contribution_currency_{person_index}")
-        person["retirement_age"] = st.number_input("Retirement age", min_value=UI_MIN_AGE, max_value=UI_MAX_AGE, value=int(person["retirement_age"]), step=1, key=f"retirement_age_{person_index}")
+        person["income_growth"] = numeric_input(income_columns[2], "Income growth", float(person.get("income_growth", DEFAULT_INCOME_GROWTH)), min_value=float(UI_MIN_PERCENT), max_value=float(UI_MAX_PERCENT), step=UI_PERCENT_STEP, key=f"income_growth_{person_index}")
+        person["annual_expense"] = numeric_input(income_columns[3], "Annual expense", float(person.get("annual_expense", DEFAULT_ANNUAL_EXPENSE)), min_value=float(UI_MIN_MONEY), step=UI_MONEY_STEP, key=f"annual_expense_{person_index}")
+        person["annual_expense_currency"] = income_columns[4].selectbox("Expense cur.", currencies, index=currencies.index(person.get("annual_expense_currency", person["base_income_currency"])), key=f"annual_expense_currency_{person_index}")
+        person["retirement_age"] = int(numeric_input(st, "Retirement age", float(person["retirement_age"]), min_value=float(UI_MIN_AGE), max_value=float(UI_MAX_AGE), step=1.0, key=f"retirement_age_{person_index}"))
         person["tax_bracket"] = st.selectbox("Income tax brackets", list(TAX_BRACKETS), index=list(TAX_BRACKETS).index(person["tax_bracket"]), key=f"tax_bracket_{person_index}")
         st.caption("Tax brackets are maintained in code and selected per person.")
 
@@ -229,9 +262,9 @@ def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
         for account_index, account in enumerate(person["accounts"]):
             columns = st.columns([1.3, 1.1, 0.9, 1, 0.35])
             account["name"] = columns[0].text_input("Account", account["name"], key=f"account_name_{person_index}_{account_index}")
-            account["balance"] = columns[1].number_input("Balance", min_value=UI_MIN_MONEY, value=float(account["balance"]), step=UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}")
+            account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(UI_MIN_MONEY), step=UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}")
             account["currency"] = columns[2].selectbox("Currency", currencies, index=currencies.index(account["currency"]), key=f"account_currency_{person_index}_{account_index}")
-            account["return_rate"] = columns[3].number_input("Return rate", min_value=UI_MIN_RATE, max_value=UI_MAX_RATE, value=float(account["return_rate"]), step=UI_PERCENT_STEP, format="%.2f", key=f"return_rate_{person_index}_{account_index}")
+            account["return_rate"] = numeric_input(columns[3], "Return rate", float(account["return_rate"]), min_value=float(UI_MIN_RATE), max_value=float(UI_MAX_RATE), step=UI_PERCENT_STEP, key=f"return_rate_{person_index}_{account_index}")
             if columns[4].button("×", key=f"remove_account_{person_index}_{account_index}"):
                 person["accounts"].pop(account_index)
                 st.rerun()
@@ -252,13 +285,13 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Plan assumptions")
-        assumptions["inflation_rate"] = st.number_input("Inflation rate", min_value=UI_MIN_INFLATION, max_value=UI_MAX_PERCENT, value=float(assumptions["inflation_rate"]), step=UI_PERCENT_STEP, format="%.2f")
-        assumptions["years"] = st.slider("Projection years", min_value=UI_MIN_YEARS, max_value=UI_MAX_YEARS, value=int(assumptions["years"]))
-        assumptions["starting_year"] = st.number_input("Starting year", min_value=UI_MIN_YEAR, max_value=UI_MAX_YEAR, value=int(assumptions["starting_year"]), step=1)
+        assumptions["inflation_rate"] = numeric_input(st.sidebar, "Inflation rate", float(assumptions["inflation_rate"]), min_value=float(UI_MIN_INFLATION), max_value=float(UI_MAX_PERCENT), step=UI_PERCENT_STEP, key="inflation_rate")
+        assumptions["years"] = int(st.slider("Projection years", min_value=UI_MIN_YEARS, max_value=UI_MAX_YEARS, value=int(assumptions["years"])))
+        assumptions["starting_year"] = int(numeric_input(st.sidebar, "Starting year", float(assumptions["starting_year"]), min_value=float(UI_MIN_YEAR), max_value=float(UI_MAX_YEAR), step=1.0, key="starting_year"))
         config["display_currency"] = st.selectbox("Display currency", currencies, index=currencies.index(config["display_currency"]))
         with st.expander("Exchange rates (1 unit in currency = USD)"):
             for currency in currencies:
-                config["currencies"][currency] = st.number_input(currency, min_value=UI_MIN_EXCHANGE_RATE, value=float(config["currencies"].get(currency, 1.0)), step=UI_EXCHANGE_RATE_STEP, format="%.6f", key=f"exchange_rate_{currency}")
+                config["currencies"][currency] = numeric_input(st, currency, float(config["currencies"].get(currency, 1.0)), min_value=float(UI_MIN_EXCHANGE_RATE), step=UI_EXCHANGE_RATE_STEP, key=f"exchange_rate_{currency}")
         st.divider()
         st.header("Plan files")
         uploaded = st.file_uploader("Load JSON plan", type="json")
@@ -272,7 +305,7 @@ def main() -> None:
         render_person_editor(person_index, person)
     columns = st.columns([1, 1, 4])
     if columns[0].button("Add person"):
-        config["people"].append({"name": f"Person {len(config['people']) + 1}", "current_age": DEFAULT_CURRENT_AGE, "base_income": DEFAULT_EXTRA_INCOME, "base_income_currency": DEFAULT_CURRENCY, "extra_income": DEFAULT_EXTRA_INCOME, "extra_income_currency": DEFAULT_CURRENCY, "annual_contribution": DEFAULT_ANNUAL_CONTRIBUTION, "annual_contribution_currency": DEFAULT_CURRENCY, "retirement_age": DEFAULT_RETIREMENT_AGE, "tax_bracket": DEFAULT_TAX_BRACKET, "accounts": []})
+        config["people"].append({"name": f"Person {len(config['people']) + 1}", "current_age": DEFAULT_CURRENT_AGE, "base_income": DEFAULT_BASE_INCOME, "base_income_currency": DEFAULT_CURRENCY, "annual_expense": DEFAULT_ANNUAL_EXPENSE, "annual_expense_currency": DEFAULT_CURRENCY, "income_growth": DEFAULT_INCOME_GROWTH, "retirement_age": DEFAULT_RETIREMENT_AGE, "tax_bracket": DEFAULT_TAX_BRACKET, "accounts": []})
         st.rerun()
     if len(config["people"]) > 1 and columns[1].button("Remove last person"):
         config["people"].pop()

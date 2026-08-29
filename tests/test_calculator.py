@@ -1,6 +1,12 @@
 import pytest
 
-from app import TAX_BRACKETS, default_config, progressive_tax, project_retirement
+from app import TAX_BRACKETS, default_config, progressive_tax, project_retirement, sanitize_numeric_input
+
+
+def test_sanitize_numeric_input_strips_whitespace_and_commas() -> None:
+    assert sanitize_numeric_input(" 1,234.50 ") == 1234.5
+    assert sanitize_numeric_input("2,000") == 2000.0
+    assert sanitize_numeric_input("  42  ") == 42.0
 
 
 def test_progressive_tax_uses_marginal_rates() -> None:
@@ -42,7 +48,7 @@ def test_account_returns_are_applied_independently() -> None:
     config = default_config()
     config["assumptions"]["years"] = 1
     config["people"][0]["base_income"] = 0.0
-    config["people"][0]["extra_income"] = 0.0
+    config["people"][0]["annual_expense"] = 0.0
     config["people"][0]["accounts"] = [
         {"name": "Conservative", "balance": 100.0, "return_rate": 0.0},
         {"name": "Growth", "balance": 100.0, "return_rate": 0.10},
@@ -78,6 +84,8 @@ def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> No
     assert config["people"][0]["tax_bracket"] == "US federal 2026"
     assert "inflation_rate" in config["assumptions"]
     assert "base_income" in config["people"][0]
+    assert "annual_expense" in config["people"][0]
+    assert "income_growth" in config["people"][0]
     assert "return_rate" in config["people"][0]["accounts"][0]
 
 
@@ -85,14 +93,14 @@ def test_projection_separates_accumulation_and_retirement() -> None:
     config = default_config()
     config["assumptions"]["years"] = 3
     person = config["people"][0]
-    person.update({"current_age": 40, "base_income": 10.0, "extra_income": 0.0, "annual_contribution": 100.0, "retirement_age": 42})
+    person.update({"current_age": 40, "base_income": 10.0, "income_growth": 0.0, "annual_expense": 5.0, "retirement_age": 42})
     person["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
 
     projection = project_retirement(config)
 
     assert list(projection["Phase"]) == ["Accumulation", "Accumulation", "Retirement", "Retirement"]
     assert list(projection["Age"]) == [40, 41, 42, 43]
-    assert list(projection["Contributions"]) == [0.0, 100.0, 0.0, 0.0]
+    assert list(projection["Contributions"]) == pytest.approx([0.0, 4.365, 0.0, 0.0])
     assert projection.iloc[1]["Withdrawal"] == 0.0
     assert projection.iloc[2]["Withdrawal"] > 0.0
 
@@ -100,12 +108,11 @@ def test_projection_separates_accumulation_and_retirement() -> None:
 def test_people_can_have_different_retirement_ages() -> None:
     config = default_config()
     config["assumptions"]["years"] = 4
-    config["people"][0].update({"name": "Early", "current_age": 40, "retirement_age": 41, "base_income": 10.0})
+    config["people"][0].update({"name": "Early", "current_age": 40, "retirement_age": 41, "base_income": 10.0, "annual_expense": 0.0, "income_growth": 0.0})
     config["people"].append({
         "name": "Later", "current_age": 40, "retirement_age": 43, "base_income": 20.0,
-        "base_income_currency": "USD", "extra_income": 0.0, "extra_income_currency": "USD",
-        "annual_contribution": 0.0, "annual_contribution_currency": "USD",
-        "tax_bracket": "US federal 2026",
+        "base_income_currency": "USD", "annual_expense": 0.0, "annual_expense_currency": "USD",
+        "income_growth": 0.0, "tax_bracket": "US federal 2026",
         "accounts": [{"name": "Later account", "balance": 1000.0, "currency": "USD", "return_rate": 0.0}],
     })
 
