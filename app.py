@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 import altair as alt
 import streamlit as st
@@ -37,7 +37,7 @@ def build_portfolio_chart(data: Any, *, currency: str, group_by: bool = False) -
     selection = alt.selection_point(
         nearest=True,
         on="pointerover",
-        empty="none",
+        empty=False,
     )
     tooltip_fields = [
         alt.Tooltip("Year:O", title="Year"),
@@ -99,9 +99,10 @@ def widget_state_keys(config: dict[str, Any]) -> list[str]:
     return keys
 
 
-def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
+def sync_session_state_from_config(config: dict[str, Any], state: Any | None = None) -> dict[str, Any]:
     config = calculator.prepare_config(config)
     target = st.session_state if state is None else state
+    target = cast(dict[str, Any], target)
     widget_keys = widget_state_keys(config)
 
     assumptions = config.get("assumptions", {})
@@ -270,7 +271,7 @@ def main() -> None:
     else:
         holdings_grouping = st.selectbox("Holdings grouping", ["Person", "Account"])
         if holdings_grouping == "Person":
-            display_holdings = holdings.groupby("Person", as_index=False)["Balance"].sum().rename(columns={"Balance": "Total balance"})
+            display_holdings = holdings.groupby("Person", as_index=False)[["Balance"]].sum().rename(columns={"Balance": "Total balance"})
             st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), width="stretch", hide_index=True)
         else:
             st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}", "Post-retirement return rate": "{:.1%}"}), width="stretch", hide_index=True)
