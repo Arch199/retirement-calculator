@@ -10,6 +10,7 @@ from app import (
     project_retirement,
     sanitize_numeric_input,
     sync_session_state_from_config,
+    widget_state_keys,
 )
 
 
@@ -66,6 +67,32 @@ def test_sync_session_state_from_config_updates_widget_values() -> None:
     assert state["retirement_age_0"] == "65"
     assert state["balance_0_0"] == "54321.0"
     assert state["return_rate_0_0"] == "0.07"
+
+
+def test_sync_session_state_from_config_preserves_user_edits_over_default_values() -> None:
+    config = default_config()
+    state = {"annual_expense_0": "9876"}
+
+    sync_session_state_from_config(config, state)
+
+    assert state["annual_expense_0"] == "9876"
+
+
+def test_widget_state_keys_can_be_cleared_before_reload() -> None:
+    config = default_config()
+    state = {"inflation_rate": "0.04", "annual_expense_0": "9876", "unused": "value"}
+
+    for key in widget_state_keys(config):
+        state.pop(key, None)
+
+    assert "inflation_rate" not in state
+    assert "annual_expense_0" not in state
+    assert state["unused"] == "value"
+
+    sync_session_state_from_config(config, state)
+
+    assert state["inflation_rate"] == "0.03"
+    assert state["annual_expense_0"] == "0.0"
 
 
 def test_projection_includes_starting_year_and_configured_horizon() -> None:

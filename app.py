@@ -63,12 +63,11 @@ def sanitize_numeric_input(value: Any) -> float:
     return float(cleaned)
 
 
-def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
-    target = st.session_state if state is None else state
-    widget_keys: list[str] = ["inflation_rate", "life_expectancy", "starting_year"]
-    widget_keys.extend(f"exchange_rate_{currency}" for currency in config.get("currencies", {}))
+def widget_state_keys(config: dict[str, Any]) -> list[str]:
+    keys: list[str] = ["inflation_rate", "life_expectancy", "starting_year"]
+    keys.extend(f"exchange_rate_{currency}" for currency in config.get("currencies", {}))
     for person_index, person in enumerate(config.get("people", [])):
-        widget_keys.extend(
+        keys.extend(
             [
                 f"person_name_{person_index}",
                 f"current_age_{person_index}",
@@ -82,7 +81,7 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
             ]
         )
         for account_index, account in enumerate(person.get("accounts", [])):
-            widget_keys.extend(
+            keys.extend(
                 [
                     f"account_name_{person_index}_{account_index}",
                     f"balance_{person_index}_{account_index}",
@@ -90,31 +89,41 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
                     f"return_rate_{person_index}_{account_index}",
                 ]
             )
-    for key in widget_keys:
-        target.pop(key, None)
+    return keys
+
+
+def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
+    target = st.session_state if state is None else state
+    widget_keys = widget_state_keys(config)
 
     assumptions = config.get("assumptions", {})
-    target["inflation_rate"] = str(assumptions.get("inflation_rate", 0.0))
-    target["life_expectancy"] = str(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY))
-    target["starting_year"] = str(assumptions.get("starting_year", constants.DEFAULT_STARTING_YEAR))
+    values: dict[str, Any] = {
+        "inflation_rate": str(assumptions.get("inflation_rate", 0.0)),
+        "life_expectancy": str(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY)),
+        "starting_year": str(assumptions.get("starting_year", constants.DEFAULT_STARTING_YEAR)),
+    }
     for currency, rate in config.get("currencies", {}).items():
-        target[f"exchange_rate_{currency}"] = str(rate)
+        values[f"exchange_rate_{currency}"] = str(rate)
 
     for person_index, person in enumerate(config.get("people", [])):
-        target[f"person_name_{person_index}"] = str(person.get("name", ""))
-        target[f"current_age_{person_index}"] = str(person.get("current_age", constants.DEFAULT_CURRENT_AGE))
-        target[f"base_income_{person_index}"] = str(person.get("base_income", constants.DEFAULT_BASE_INCOME))
-        target[f"base_income_currency_{person_index}"] = person.get("base_income_currency", constants.DEFAULT_CURRENCY)
-        target[f"income_growth_{person_index}"] = str(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH))
-        target[f"annual_expense_{person_index}"] = str(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))
-        target[f"annual_expense_currency_{person_index}"] = person.get("annual_expense_currency", person.get("base_income_currency", constants.DEFAULT_CURRENCY))
-        target[f"retirement_age_{person_index}"] = str(person.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE))
-        target[f"tax_bracket_{person_index}"] = person.get("tax_bracket", constants.DEFAULT_TAX_BRACKET)
+        values[f"person_name_{person_index}"] = str(person.get("name", ""))
+        values[f"current_age_{person_index}"] = str(person.get("current_age", constants.DEFAULT_CURRENT_AGE))
+        values[f"base_income_{person_index}"] = str(person.get("base_income", constants.DEFAULT_BASE_INCOME))
+        values[f"base_income_currency_{person_index}"] = person.get("base_income_currency", constants.DEFAULT_CURRENCY)
+        values[f"income_growth_{person_index}"] = str(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH))
+        values[f"annual_expense_{person_index}"] = str(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))
+        values[f"annual_expense_currency_{person_index}"] = person.get("annual_expense_currency", person.get("base_income_currency", constants.DEFAULT_CURRENCY))
+        values[f"retirement_age_{person_index}"] = str(person.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE))
+        values[f"tax_bracket_{person_index}"] = person.get("tax_bracket", constants.DEFAULT_TAX_BRACKET)
         for account_index, account in enumerate(person.get("accounts", [])):
-            target[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
-            target[f"balance_{person_index}_{account_index}"] = str(account.get("balance", constants.UI_MIN_MONEY))
-            target[f"account_currency_{person_index}_{account_index}"] = account.get("currency", constants.DEFAULT_CURRENCY)
-            target[f"return_rate_{person_index}_{account_index}"] = str(account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))
+            values[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
+            values[f"balance_{person_index}_{account_index}"] = str(account.get("balance", constants.UI_MIN_MONEY))
+            values[f"account_currency_{person_index}_{account_index}"] = account.get("currency", constants.DEFAULT_CURRENCY)
+            values[f"return_rate_{person_index}_{account_index}"] = str(account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))
+
+    for key in widget_keys:
+        if key not in target:
+            target[key] = values.get(key)
     return target
 
 
@@ -188,6 +197,8 @@ def main() -> None:
         uploaded = st.file_uploader("Load JSON plan", type="json")
         if uploaded is not None and st.button("Load uploaded plan"):
             loaded_config = prepare_config(json.load(uploaded))
+            for key in widget_state_keys(loaded_config):
+                st.session_state.pop(key, None)
             st.session_state.config = loaded_config
             st.rerun()
         st.download_button("Save plan as JSON", data=json.dumps(config, indent=2), file_name="retirement-plan.json", mime="application/json")
