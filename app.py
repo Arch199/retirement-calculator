@@ -6,7 +6,6 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
-import altair as alt
 from constants import (
     DEFAULT_ACCOUNT_NAME, DEFAULT_BASE_INCOME, DEFAULT_CURRENCIES, DEFAULT_CURRENCY,
     DEFAULT_EXPECTED_RETURN, DEFAULT_EXTRA_INCOME, DEFAULT_ANNUAL_CONTRIBUTION,
@@ -294,20 +293,11 @@ def main() -> None:
 
     st.subheader("Portfolio projection")
     if projection_view == "Overall":
-        chart_data = projection[["Year", "Portfolio"]]
-        chart = alt.Chart(chart_data).mark_line().encode(
-            x=alt.X("Year:Q", axis=alt.Axis(format="d"), title="Year"),
-            y=alt.Y("Portfolio:Q", title="Portfolio value"),
-        )
+        st.line_chart(projection.set_index("Year")["Portfolio"], y_label="Portfolio value", x_label="Year")
     else:
-        chart = alt.Chart(projection).mark_line().encode(
-            x=alt.X("Year:Q", axis=alt.Axis(format="d"), title="Year"),
-            y=alt.Y("Portfolio:Q", title="Portfolio value"),
-            color=alt.Color("Group:N", title=projection_view),
-        )
-    st.altair_chart(chart, width="stretch")
+        st.line_chart(projection.pivot(index="Year", columns="Group", values="Portfolio"), y_label="Portfolio value", x_label="Year")
     currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
-    st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
+    st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), use_container_width=True, hide_index=True)
 
     st.subheader("Current holdings")
     holdings = account_summary(config)
@@ -317,9 +307,9 @@ def main() -> None:
         holdings_grouping = st.selectbox("Holdings grouping", ["Person", "Account"])
         if holdings_grouping == "Person":
             display_holdings = holdings.groupby("Person", as_index=False)["Balance"].sum().rename(columns={"Balance": "Total balance"})
-            st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), width="stretch", hide_index=True)
+            st.dataframe(display_holdings.style.format({"Total balance": "{:,.0f}"}), use_container_width=True, hide_index=True)
         else:
-            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}"}), width="stretch", hide_index=True)
+            st.dataframe(holdings.style.format({"Balance": "{:,.0f}", "Return rate": "{:.1%}"}), use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":
