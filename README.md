@@ -71,7 +71,8 @@ The yearly projection follows this pattern:
    - working people earn income,
    - taxes are applied to gross salary income,
    - annual expenses reduce the remaining surplus,
-   - the remaining surplus is added back into their accounts in proportion to each account balance,
+   - the remaining surplus is split across each working person's accounts using that account's `contribution_percent` (a value between 0 and 1, with all of a person's accounts summing to 1; defaults to 1 when a single account is present),
+   - the projection raises an error and the UI flags the person if their contribution rates do not sum to 1,
    - account returns are then applied to the portfolio.
 4. Once at least one person is retired:
    - `income_need` becomes the total annual spending requirement of the retired people,

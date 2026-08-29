@@ -37,6 +37,7 @@ DEFAULT_ANNUAL_EXPENSE = 0.0
 DEFAULT_INCOME_GROWTH = 0.03
 DEFAULT_INFLATION_RATE = 0.03
 DEFAULT_EXPECTED_RETURN = 0.06
+DEFAULT_CONTRIBUTION_PERCENT = 1.0
 DEFAULT_ACCOUNT_NAME = "Taxable brokerage"
 
 UI_MIN_MONEY = 0.0
@@ -86,6 +87,7 @@ def default_config() -> dict[str, Any]:
                         "balance": DEFAULT_PORTFOLIO,
                         "currency": DEFAULT_CURRENCY,
                         "return_rate": DEFAULT_EXPECTED_RETURN,
+                        "contribution_percent": DEFAULT_CONTRIBUTION_PERCENT,
                     }
                 ],
             }

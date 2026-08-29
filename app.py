@@ -90,6 +90,7 @@ def widget_state_keys(config: dict[str, Any]) -> list[str]:
                 [
                     f"account_name_{person_index}_{account_index}",
                     f"balance_{person_index}_{account_index}",
+                    f"contribution_percent_{person_index}_{account_index}",
                     f"account_currency_{person_index}_{account_index}",
                     f"return_rate_{person_index}_{account_index}",
                     f"return_rate_pre_retirement_{person_index}_{account_index}",
@@ -128,6 +129,7 @@ def sync_session_state_from_config(config: dict[str, Any], state: Any | None = N
         for account_index, account in enumerate(person.get("accounts", [])):
             values[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
             values[f"balance_{person_index}_{account_index}"] = str(account.get("balance", constants.UI_MIN_MONEY))
+            values[f"contribution_percent_{person_index}_{account_index}"] = str(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT))
             values[f"account_currency_{person_index}_{account_index}"] = account.get("currency", constants.DEFAULT_CURRENCY)
             legacy_return_rate = account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)
             pre_ret = account.get("return_rate_pre_retirement", legacy_return_rate)
@@ -183,18 +185,22 @@ def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
 
         st.markdown("**Accounts**")
         for account_index, account in enumerate(person["accounts"]):
-            columns = st.columns([1.3, 1.1, 0.9, 1.1, 1.1, 0.35])
+            columns = st.columns([1.3, 1.1, 0.9, 0.9, 1.1, 1.1, 0.35])
             account["name"] = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}", help="Friendly name for this account.")
             account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}", help_text="Current balance in the selected currency.")
-            account["currency"] = columns[2].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}", help="Currency used for this account’s balance.")
-            account["return_rate_pre_retirement"] = numeric_input(columns[3], "Pre-ret.", float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}", help_text="Nominal annual return while the person is still working.")
-            account["return_rate_post_retirement"] = numeric_input(columns[4], "Post-ret.", float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}", help_text="Nominal annual return after retirement begins.")
+            account["contribution_percent"] = numeric_input(columns[2], "Cont.", float(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)), min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"contribution_percent_{person_index}_{account_index}", help_text="Share of annual new contributions as a decimal, for example 0.25. Each person’s accounts must sum to 1.")
+            account["currency"] = columns[3].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}", help="Currency used for this account’s balance.")
+            account["return_rate_pre_retirement"] = numeric_input(columns[4], "Pre-ret.", float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}", help_text="Nominal annual return while the person is still working.")
+            account["return_rate_post_retirement"] = numeric_input(columns[5], "Post-ret.", float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}", help_text="Nominal annual return after retirement begins.")
             account["return_rate"] = account["return_rate_pre_retirement"]
-            if columns[5].button("×", key=f"remove_account_{person_index}_{account_index}", help="Remove this account from the plan."):
+            if columns[6].button("×", key=f"remove_account_{person_index}_{account_index}", help="Remove this account from the plan."):
                 person["accounts"].pop(account_index)
                 st.rerun()
+        error = calculator.person_contribution_allocation_error(person)
+        if error:
+            st.error(error)
         if st.button("Add account", key=f"add_account_{person_index}", help="Create another account for this person."):
-            person["accounts"].append({"name": "New account", "balance": constants.UI_MIN_MONEY, "currency": currencies[0], "return_rate": constants.DEFAULT_EXPECTED_RETURN, "return_rate_pre_retirement": constants.DEFAULT_EXPECTED_RETURN, "return_rate_post_retirement": constants.DEFAULT_EXPECTED_RETURN})
+            person["accounts"].append({"name": "New account", "balance": constants.UI_MIN_MONEY, "currency": currencies[0], "return_rate": constants.DEFAULT_EXPECTED_RETURN, "return_rate_pre_retirement": constants.DEFAULT_EXPECTED_RETURN, "return_rate_post_retirement": constants.DEFAULT_EXPECTED_RETURN, "contribution_percent": constants.DEFAULT_CONTRIBUTION_PERCENT})
             st.rerun()
 
 
@@ -242,30 +248,43 @@ def main() -> None:
         config["people"].pop()
         st.rerun()
 
-    projection_view = st.selectbox("Projection grouping", ["Overall", "Person", "Account"])
-    overall_projection = calculator.project_retirement(config)
-    projection = overall_projection if projection_view == "Overall" else calculator.project_retirement(config, group_by=projection_view)
-    total_balance = calculator.account_summary(config)["Balance"].sum()
-    ending_balance = float(overall_projection.iloc[-1]["Portfolio"])
+    allocation_errors = calculator.contribution_allocation_errors(config)
+    holdings = calculator.account_summary(config)
+    total_balance = float(holdings["Balance"].sum()) if not holdings.empty else 0.0
     total_accounts = sum(len(person["accounts"]) for person in config["people"])
-    metrics = st.columns(4)
     display_currency = config["display_currency"]
+    overall_projection = None
+    projection = None
+    projection_view = "Overall"
+    if not allocation_errors:
+        projection_view = st.selectbox("Projection grouping", ["Overall", "Person", "Account"])
+        overall_projection = calculator.project_retirement(config)
+        projection = overall_projection if projection_view == "Overall" else calculator.project_retirement(config, group_by=projection_view)
+
+    metrics = st.columns(4)
     metrics[0].metric("Starting portfolio", money(total_balance, display_currency))
-    metrics[1].metric("Projected ending portfolio", money(ending_balance, display_currency), delta=money(ending_balance - total_balance, display_currency))
+    if overall_projection is not None:
+        ending_balance = float(overall_projection.iloc[-1]["Portfolio"])
+        metrics[1].metric("Projected ending portfolio", money(ending_balance, display_currency), delta=money(ending_balance - total_balance, display_currency))
+    else:
+        metrics[1].metric("Projected ending portfolio", "—")
     metrics[2].metric("People", len(config["people"]))
     metrics[3].metric("Accounts", total_accounts)
 
     st.subheader("Portfolio projection")
-    if projection_view == "Overall":
-        chart = build_portfolio_chart(projection[["Year", "Portfolio"]].copy(), currency=display_currency)
-    else:
-        chart = build_portfolio_chart(projection[["Year", "Group", "Portfolio"]].copy(), currency=display_currency, group_by=True)
-    st.altair_chart(chart, width='stretch')
-    currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
-    st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
+    if allocation_errors:
+        for message in allocation_errors:
+            st.error(message)
+    elif projection is not None:
+        if projection_view == "Overall":
+            chart = build_portfolio_chart(projection[["Year", "Portfolio"]].copy(), currency=display_currency)
+        else:
+            chart = build_portfolio_chart(projection[["Year", "Group", "Portfolio"]].copy(), currency=display_currency, group_by=True)
+        st.altair_chart(chart, width='stretch')
+        currency_columns = projection.select_dtypes(include="number").columns.difference(["Year", "Age"])
+        st.dataframe(projection.style.format({column: "${:,.0f}" for column in currency_columns}), width="stretch", hide_index=True)
 
     st.subheader("Current holdings")
-    holdings = calculator.account_summary(config)
     if holdings.empty:
         st.info("Add an account to see holdings rollups.")
     else:

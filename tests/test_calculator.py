@@ -115,8 +115,8 @@ def test_account_returns_are_applied_independently() -> None:
     config["people"][0]["base_income"] = 0.0
     config["people"][0]["annual_expense"] = 0.0
     config["people"][0]["accounts"] = [
-        {"name": "Conservative", "balance": 100.0, "return_rate": 0.0},
-        {"name": "Growth", "balance": 100.0, "return_rate": 0.10},
+        {"name": "Conservative", "balance": 100.0, "return_rate": 0.0, "contribution_percent": 0.5},
+        {"name": "Growth", "balance": 100.0, "return_rate": 0.10, "contribution_percent": 0.5},
     ]
 
     projection = project_retirement(config)
@@ -144,6 +144,66 @@ def test_account_uses_separate_rates_before_and_after_retirement() -> None:
 
     assert projection.iloc[1]["Portfolio"] == pytest.approx(110.0)
     assert projection.iloc[2]["Portfolio"] == pytest.approx(115.5)
+
+
+def test_contributions_can_be_allocated_by_percentage_per_account() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 1
+    config["display_currency"] = "USD"
+    person = config["people"][0]
+    person.update({
+        "current_age": 40,
+        "retirement_age": 100,
+        "base_income": 1000.0,
+        "base_income_currency": "USD",
+        "annual_expense": 0.0,
+        "annual_expense_currency": "USD",
+        "income_growth": 0.0,
+        "tax_bracket": "US federal 2026",
+    })
+    person["accounts"] = [
+        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
+        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.75},
+    ]
+
+    projection = project_retirement(config, group_by="Account")
+    year_one = projection[projection["Year"] == config["assumptions"]["starting_year"] + 1].set_index("Group")["Portfolio"]
+
+    assert year_one["Cash"] == pytest.approx(325.0)
+    assert year_one["Brokerage"] == pytest.approx(875.0)
+
+
+def test_missing_contribution_percent_defaults_to_one() -> None:
+    config = default_config()
+    config["people"][0]["accounts"][0].pop("contribution_percent", None)
+
+    prepare_config(config)
+
+    assert config["people"][0]["accounts"][0]["contribution_percent"] == 1.0
+
+
+def test_contribution_percent_errors_when_rates_do_not_sum_to_one() -> None:
+    config = default_config()
+    person = config["people"][0]
+    person["accounts"] = [
+        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
+        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
+    ]
+
+    errors = contribution_allocation_errors(config)
+
+    assert errors == ["Primary: contribution rates must sum to 1 (currently 0.5)."]
+
+
+def test_project_retirement_requires_contribution_percents_to_sum_to_one() -> None:
+    config = default_config()
+    config["people"][0]["accounts"] = [
+        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.4},
+        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.4},
+    ]
+
+    with pytest.raises(ValueError, match="contribution rates must sum to 1"):
+        project_retirement(config)
 
 
 def test_people_use_separate_pre_and_post_retirement_expenses() -> None:
@@ -195,8 +255,8 @@ def test_projection_converts_mixed_currency_accounts_to_display_currency() -> No
     config["display_currency"] = "EUR"
     config["currencies"]["EUR"] = 2.0
     config["people"][0]["accounts"] = [
-        {"name": "USD account", "balance": 50.0, "currency": "USD", "return": 0.0},
-        {"name": "EUR account", "balance": 25.0, "currency": "EUR", "return": 0.0},
+        {"name": "USD account", "balance": 50.0, "currency": "USD", "return": 0.0, "contribution_percent": 0.5},
+        {"name": "EUR account", "balance": 25.0, "currency": "EUR", "return": 0.0, "contribution_percent": 0.5},
     ]
 
     projection = project_retirement(config)
@@ -217,6 +277,7 @@ def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> No
     assert "annual_expense" in config["people"][0]
     assert "income_growth" in config["people"][0]
     assert "return_rate" in config["people"][0]["accounts"][0]
+    assert config["people"][0]["accounts"][0]["contribution_percent"] == 1.0
 
 
 def test_projection_uses_life_expectancy_to_set_horizon() -> None:
@@ -289,7 +350,8 @@ def test_people_can_have_different_retirement_ages() -> None:
 def test_projection_can_group_portfolio_by_person_or_account() -> None:
     config = default_config()
     config["assumptions"]["life_expectancy"] = config["people"][0]["current_age"]
-    config["people"][0]["accounts"].append({"name": "Second", "balance": 500.0, "currency": "USD", "return_rate": 0.0})
+    config["people"][0]["accounts"][0]["contribution_percent"] = 0.5
+    config["people"][0]["accounts"].append({"name": "Second", "balance": 500.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.5})
 
     by_person = project_retirement(config, group_by="Person")
     by_account = project_retirement(config, group_by="Account")

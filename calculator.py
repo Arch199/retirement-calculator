@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from typing import Any
 
@@ -79,7 +80,25 @@ def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
             account.setdefault("return_rate_pre_retirement", account.get("pre_retirement_return_rate", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN))
             account.setdefault("return_rate_post_retirement", account.get("post_retirement_return_rate", account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)))
             account["return_rate"] = account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)
+            account.setdefault("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)
     return config
+
+
+def person_contribution_allocation_error(person: dict[str, Any]) -> str | None:
+    """Return an error if this person's account contribution rates do not sum to 1."""
+    accounts = person.get("accounts", [])
+    if not accounts:
+        return None
+    total = sum(float(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)) for account in accounts)
+    if math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
+        return None
+    return f"{person.get('name', 'This person')}: contribution rates must sum to 1 (currently {format(total, '.10g')})."
+
+
+def contribution_allocation_errors(config: dict[str, Any]) -> list[str]:
+    """Return a message per person whose account contribution rates do not sum to 1."""
+    prepare_config(config)
+    return [error for person in config.get("people", []) if (error := person_contribution_allocation_error(person))]
 
 
 def to_usd(value: float, currency: str, rates: dict[str, float]) -> float:
@@ -93,6 +112,9 @@ def from_usd(value: float, currency: str, rates: dict[str, float]) -> float:
 
 def project_retirement(config: dict[str, Any], group_by: str | None = None) -> pd.DataFrame:
     prepare_config(config)
+    allocation_errors = contribution_allocation_errors(config)
+    if allocation_errors:
+        raise ValueError(" ".join(allocation_errors))
     assumptions = config["assumptions"]
     people = config["people"]
     rates = config["currencies"]
@@ -105,6 +127,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
             "balance": to_usd(float(account["balance"]), account["currency"], rates),
             "return_rate_pre_retirement": float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))),
             "return_rate_post_retirement": float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))),
+            "contribution_percent": float(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)),
         }
         for person in people
         for account in person["accounts"]
@@ -151,10 +174,8 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                     person_tax = progressive_tax(max(0.0, annual_income), brackets)
                     person_contribution = max(0.0, annual_income - annual_expense - person_tax)
                     person_accounts = [item for item in account_state if item["person"] == person["name"]]
-                    account_total = sum(item["balance"] for item in person_accounts)
                     for item in person_accounts:
-                        share = item["balance"] / account_total if account_total else 1 / len(person_accounts) if person_accounts else 0.0
-                        item["balance"] += person_contribution * share
+                        item["balance"] += person_contribution * float(item.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT))
                     contributions += person_contribution
                     taxes += person_tax
             for item in account_state:
