@@ -6,7 +6,8 @@ This repository contains a single-file Streamlit retirement calculator in `app.p
 
 ## Code Structure
 
-- Keep pure calculation logic in `app.py` above the Streamlit rendering functions.
+- Keep pure calculation logic in a separate module such as `calculator.py`; keep `app.py` focused on Streamlit UI, input widgets, and display code.
+- Use explicit imports like `import constants` and `from calculator import ...` instead of wildcard/glob imports so Streamlit hot reloading behaves correctly.
 - `progressive_tax` owns marginal tax-bracket calculation.
 - `project_retirement` owns yearly projection logic and returns a Pandas dataframe.
 - `account_summary` owns current-holdings rollups.

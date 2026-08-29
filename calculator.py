@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+import pandas as pd
+
+import constants
+
+
+def default_config() -> dict[str, Any]:
+    return {
+        "assumptions": {
+            "inflation_rate": constants.DEFAULT_INFLATION_RATE,
+            "years": constants.DEFAULT_PROJECTION_YEARS,
+            "starting_year": constants.DEFAULT_STARTING_YEAR,
+        },
+        "display_currency": constants.DEFAULT_CURRENCY,
+        "currencies": deepcopy(constants.DEFAULT_CURRENCIES),
+        "people": [
+            {
+                "name": "Primary",
+                "current_age": constants.DEFAULT_CURRENT_AGE,
+                "base_income": constants.DEFAULT_BASE_INCOME,
+                "base_income_currency": constants.DEFAULT_CURRENCY,
+                "annual_expense": constants.DEFAULT_ANNUAL_EXPENSE,
+                "annual_expense_currency": constants.DEFAULT_CURRENCY,
+                "income_growth": constants.DEFAULT_INCOME_GROWTH,
+                "retirement_age": constants.DEFAULT_RETIREMENT_AGE,
+                "tax_bracket": constants.DEFAULT_TAX_BRACKET,
+                "accounts": [
+                    {
+                        "name": constants.DEFAULT_ACCOUNT_NAME,
+                        "balance": constants.DEFAULT_PORTFOLIO,
+                        "currency": constants.DEFAULT_CURRENCY,
+                        "return_rate": constants.DEFAULT_EXPECTED_RETURN,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def progressive_tax(income: float, brackets: list[dict[str, Any]]) -> float:
+    """Return tax for income using ordered upper bounds and marginal rates."""
+    taxable = max(0.0, income)
+    tax = 0.0
+    lower_bound = 0.0
+    for bracket in sorted(brackets, key=lambda item: float("inf") if item["up_to"] is None else item["up_to"]):
+        upper_bound = float("inf") if bracket["up_to"] is None else max(lower_bound, float(bracket["up_to"]))
+        portion = max(0.0, min(taxable, upper_bound) - lower_bound)
+        tax += portion * float(bracket["rate"])
+        lower_bound = upper_bound
+        if taxable <= upper_bound:
+            break
+    return tax
+
+
+def currency_options(config: dict[str, Any]) -> list[str]:
+    used = {config.get("display_currency", constants.DEFAULT_CURRENCY)}
+    used.update(config.get("currencies", constants.DEFAULT_CURRENCIES))
+    for person in config["people"]:
+        for key in ("base_income_currency", "annual_expense_currency"):
+            used.add(person.get(key, constants.DEFAULT_CURRENCY))
+        for account in person["accounts"]:
+            used.add(account.get("currency", constants.DEFAULT_CURRENCY))
+    return sorted(used)
+
+
+def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Fill currency defaults so older saved plans remain loadable."""
+    config.setdefault("currencies", deepcopy(constants.DEFAULT_CURRENCIES))
+    for code, rate in constants.DEFAULT_CURRENCIES.items():
+        config["currencies"].setdefault(code, rate)
+    config.setdefault("display_currency", constants.DEFAULT_CURRENCY)
+    assumptions = config["assumptions"]
+    legacy_current_age = assumptions.get("current_age", constants.DEFAULT_CURRENT_AGE)
+    legacy_retirement_age = assumptions.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE)
+    legacy_base = assumptions.get("base_income", constants.DEFAULT_BASE_INCOME)
+    legacy_base_currency = assumptions.get("base_income_currency", constants.DEFAULT_CURRENCY)
+    legacy_expense = assumptions.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)
+    legacy_expense_currency = assumptions.get("annual_expense_currency", constants.DEFAULT_CURRENCY)
+    for person_index, person in enumerate(config["people"]):
+        person.setdefault("current_age", legacy_current_age)
+        if "base_income" not in person:
+            person["base_income"] = legacy_base if person_index == 0 else constants.DEFAULT_BASE_INCOME
+        person.setdefault("base_income_currency", legacy_base_currency)
+        person.setdefault("annual_expense", legacy_expense)
+        person.setdefault("annual_expense_currency", legacy_expense_currency)
+        person.setdefault("income_growth", constants.DEFAULT_INCOME_GROWTH)
+        person.setdefault("retirement_age", legacy_retirement_age)
+        person.setdefault("tax_bracket", constants.DEFAULT_TAX_BRACKET)
+        if person["tax_bracket"] not in constants.TAX_BRACKETS:
+            person["tax_bracket"] = constants.DEFAULT_TAX_BRACKET
+        for account in person["accounts"]:
+            account.setdefault("currency", constants.DEFAULT_CURRENCY)
+            account.setdefault("return_rate", account.get("return", constants.DEFAULT_EXPECTED_RETURN))
+    return config
+
+
+def to_usd(value: float, currency: str, rates: dict[str, float]) -> float:
+    return value * float(rates.get(currency, 1.0))
+
+
+def from_usd(value: float, currency: str, rates: dict[str, float]) -> float:
+    rate = float(rates.get(currency, 1.0))
+    return value / rate if rate else 0.0
+
+
+def project_retirement(config: dict[str, Any], group_by: str | None = None) -> pd.DataFrame:
+    prepare_config(config)
+    assumptions = config["assumptions"]
+    people = config["people"]
+    rates = config["currencies"]
+    display_currency = config["display_currency"]
+    account_state = [
+        {
+            "person": person["name"],
+            "account": account["name"],
+            "balance": to_usd(float(account["balance"]), account["currency"], rates),
+            "return_rate": float(account["return_rate"]),
+        }
+        for person in people
+        for account in person["accounts"]
+    ]
+    rows: list[dict[str, Any]] = []
+    portfolio = sum(item["balance"] for item in account_state)
+
+    for year_index in range(int(assumptions["years"]) + 1):
+        year = int(assumptions["starting_year"]) + year_index
+        inflation_factor = (1 + float(assumptions["inflation_rate"])) ** year_index
+        retired_people = {
+            person["name"]: int(person["current_age"]) + year_index >= int(person["retirement_age"])
+            for person in people
+        }
+        all_retired = all(retired_people.values()) if people else False
+        any_retired = any(retired_people.values())
+        contributions = 0.0
+        person_income = {
+            person["name"]: to_usd(float(person["base_income"]), person["base_income_currency"], rates)
+            * ((1 + float(person.get("income_growth", 0.0))) ** year_index)
+            for person in people
+        }
+        person_expense = {
+            person["name"]: to_usd(float(person.get("annual_expense", 0.0)), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
+            for person in people
+        }
+        income_need = sum(person_expense[name] for name, retired in retired_people.items() if retired)
+        withdrawal_need = income_need
+        taxes = 0.0
+        if year_index > 0:
+            if not all_retired:
+                for person in people:
+                    if retired_people[person["name"]]:
+                        continue
+                    annual_income = person_income[person["name"]]
+                    annual_expense = person_expense[person["name"]]
+                    brackets = [
+                        {
+                            **bracket,
+                            "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor,
+                        }
+                        for bracket in constants.TAX_BRACKETS[person["tax_bracket"]]
+                    ]
+                    person_tax = progressive_tax(max(0.0, annual_income - annual_expense), brackets)
+                    person_contribution = max(0.0, annual_income - annual_expense - person_tax)
+                    person_accounts = [item for item in account_state if item["person"] == person["name"]]
+                    account_total = sum(item["balance"] for item in person_accounts)
+                    for item in person_accounts:
+                        share = item["balance"] / account_total if account_total else 1 / len(person_accounts) if person_accounts else 0.0
+                        item["balance"] += person_contribution * share
+                    contributions += person_contribution
+            for item in account_state:
+                item["balance"] *= 1 + item["return_rate"]
+            portfolio = sum(item["balance"] for item in account_state)
+            if any_retired:
+                withdrawal_need = min(withdrawal_need, portfolio)
+                for person in people:
+                    if not retired_people[person["name"]]:
+                        continue
+                    person_withdrawal = withdrawal_need * person_expense[person["name"]] / income_need if income_need else 0.0
+                    brackets = [
+                        {
+                            **bracket,
+                            "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor,
+                        }
+                        for bracket in constants.TAX_BRACKETS[person["tax_bracket"]]
+                    ]
+                    taxes += progressive_tax(person_withdrawal, brackets)
+                withdrawal_with_tax = min(portfolio, withdrawal_need + taxes)
+                for item in account_state:
+                    share = item["balance"] / portfolio if portfolio else 0.0
+                    item["balance"] = max(0.0, item["balance"] - withdrawal_with_tax * share)
+                portfolio = sum(item["balance"] for item in account_state)
+        row = {
+            "Year": year,
+            "Age": max((int(person["current_age"]) + year_index for person in people), default=0),
+            "Phase": "Retirement" if all_retired else "Transition" if any_retired else "Accumulation",
+            "Portfolio": from_usd(portfolio, display_currency, rates),
+            "Contributions": from_usd(contributions, display_currency, rates),
+            "Income need": from_usd(income_need, display_currency, rates),
+            "Withdrawal": from_usd(withdrawal_need, display_currency, rates),
+            "Estimated tax": from_usd(taxes, display_currency, rates),
+            "Net cash need": from_usd(withdrawal_need + taxes, display_currency, rates),
+        }
+        rows.append(row)
+        if group_by in {"Person", "Account"}:
+            grouped_balances: dict[str, float] = {}
+            for item in account_state:
+                group = item["person"] if group_by == "Person" else item["account"]
+                grouped_balances[group] = grouped_balances.get(group, 0.0) + item["balance"]
+            row["Groups"] = grouped_balances
+
+    frame = pd.DataFrame(rows)
+    if group_by in {"Person", "Account"}:
+        grouped_rows = []
+        for row in rows:
+            for group, balance in row.pop("Groups", {}).items():
+                grouped_rows.append(
+                    {
+                        "Year": row["Year"],
+                        "Age": row["Age"],
+                        "Phase": row["Phase"],
+                        "Group": group,
+                        "Portfolio": from_usd(balance, display_currency, rates),
+                    }
+                )
+        return pd.DataFrame(grouped_rows)
+    return frame
+
+
+def account_summary(config: dict[str, Any]) -> pd.DataFrame:
+    prepare_config(config)
+    rates = config["currencies"]
+    display_currency = config["display_currency"]
+    rows = []
+    for person in config["people"]:
+        for account in person["accounts"]:
+            rows.append(
+                {
+                    "Person": person["name"],
+                    "Account": account["name"],
+                    "Balance": from_usd(to_usd(float(account["balance"]), account["currency"], rates), display_currency, rates),
+                    "Currency": account["currency"],
+                    "Return rate": account["return_rate"],
+                }
+            )
+    return pd.DataFrame(rows)
