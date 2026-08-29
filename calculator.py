@@ -126,7 +126,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                         }
                         for bracket in constants.TAX_BRACKETS[person["tax_bracket"]]
                     ]
-                    person_tax = progressive_tax(max(0.0, annual_income - annual_expense), brackets)
+                    person_tax = progressive_tax(max(0.0, annual_income), brackets)
                     person_contribution = max(0.0, annual_income - annual_expense - person_tax)
                     person_accounts = [item for item in account_state if item["person"] == person["name"]]
                     account_total = sum(item["balance"] for item in person_accounts)
@@ -134,6 +134,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                         share = item["balance"] / account_total if account_total else 1 / len(person_accounts) if person_accounts else 0.0
                         item["balance"] += person_contribution * share
                     contributions += person_contribution
+                    taxes += person_tax
             for item in account_state:
                 item["balance"] *= 1 + item["return_rate"]
             portfolio = sum(item["balance"] for item in account_state)

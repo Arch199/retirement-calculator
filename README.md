@@ -55,10 +55,10 @@ This calculator uses a phased retirement model rather than a single lifetime cas
   - `Accumulation` when nobody has retired yet,
   - `Transition` when at least one person is retired but not everyone is retired,
   - `Retirement` when everyone is retired.
-- During the `Accumulation` phase, the portfolio is treated as a working portfolio, not a retirement drawdown portfolio. Salary income and tax are modeled for people who are still working, and contributions are added to accounts. In this phase, `Income need`, `Withdrawal`, `Estimated tax`, and `Net cash need` are intentionally zero because there are no retiree withdrawals yet.
+- During the `Accumulation` phase, the portfolio is treated as a working portfolio, not a retirement drawdown portfolio. Salary income is modeled for people who are still working, taxes are applied to gross salary income before expenses are considered, and contributions are added to accounts. In this phase, `Income need` and `Withdrawal` remain zero because there are no retiree withdrawals yet; `Estimated tax` reflects working-year income tax instead.
 - During the `Transition` and `Retirement` phases, only the retired population creates a spending need. The model computes `income_need` as the sum of annual expenses for people who are retired.
 - `Withdrawal` is capped at the available portfolio and the retired-person expense need for that year.
-- `Estimated tax` is the marginal tax on the retiree withdrawal amount, using that person's selected tax-bracket preset.
+- `Estimated tax` is the marginal tax on the retiree withdrawal amount in retirement, and on gross salary income during working years, using that person's selected tax-bracket preset.
 - `Net cash need` is the withdrawal plus tax amount needed from the portfolio in that year.
 
 ## Calculation flow
@@ -69,8 +69,8 @@ The yearly projection follows this pattern:
 2. For each year, calculate each person's age and retirement state.
 3. If nobody is retired yet:
    - working people earn income,
-   - annual expenses reduce surplus income,
-   - taxes are applied to earnings after expenses,
+   - taxes are applied to gross salary income,
+   - annual expenses reduce the remaining surplus,
    - the remaining surplus is added back into their accounts in proportion to each account balance,
    - account returns are then applied to the portfolio.
 4. Once at least one person is retired:

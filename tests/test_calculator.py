@@ -124,6 +124,29 @@ def test_account_returns_are_applied_independently() -> None:
     assert projection.iloc[1]["Portfolio"] == pytest.approx(210.0)
 
 
+def test_working_year_income_tax_is_calculated_on_gross_income() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 1
+    config["display_currency"] = "USD"
+    person = config["people"][0]
+    person.update({
+        "current_age": 40,
+        "retirement_age": 100,
+        "base_income": 15000.0,
+        "base_income_currency": "USD",
+        "annual_expense": 3000.0,
+        "annual_expense_currency": "USD",
+        "income_growth": 0.0,
+        "tax_bracket": "US federal 2026",
+    })
+    person["accounts"][0].update({"balance": 100000.0, "return_rate": 0.0})
+
+    projection = project_retirement(config)
+
+    assert projection.iloc[1]["Estimated tax"] == pytest.approx(1544.56)
+    assert projection.iloc[1]["Contributions"] == pytest.approx(10365.44)
+
+
 def test_projection_converts_mixed_currency_accounts_to_display_currency() -> None:
     config = default_config()
     config["assumptions"]["years"] = 0
@@ -182,15 +205,24 @@ def test_projection_draws_down_portfolio_after_retirement() -> None:
 def test_projection_separates_accumulation_and_retirement() -> None:
     config = default_config()
     config["assumptions"]["life_expectancy"] = 43
+    config["display_currency"] = "USD"
     person = config["people"][0]
-    person.update({"current_age": 40, "base_income": 10.0, "income_growth": 0.0, "annual_expense": 5.0, "retirement_age": 42})
+    person.update({
+        "current_age": 40,
+        "base_income": 10.0,
+        "base_income_currency": "USD",
+        "income_growth": 0.0,
+        "annual_expense": 5.0,
+        "annual_expense_currency": "USD",
+        "retirement_age": 42,
+    })
     person["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
 
     projection = project_retirement(config)
 
     assert list(projection["Phase"]) == ["Accumulation", "Accumulation", "Retirement", "Retirement"]
     assert list(projection["Age"]) == [40, 41, 42, 43]
-    assert list(projection["Contributions"]) == pytest.approx([0.0, 4.365, 0.0, 0.0])
+    assert list(projection["Contributions"]) == pytest.approx([0.0, 3.85, 0.0, 0.0])
     assert projection.iloc[1]["Withdrawal"] == 0.0
     assert projection.iloc[2]["Withdrawal"] > 0.0
 
