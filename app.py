@@ -132,7 +132,10 @@ def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any]
 
 
 def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None) -> float:
-    raw_value = container.text_input(label, value=str(value), key=key)
+    if key is None:
+        raw_value = container.text_input(label, value=str(value))
+    else:
+        raw_value = container.text_input(label, key=key)
     try:
         parsed = sanitize_numeric_input(raw_value)
     except (TypeError, ValueError):
@@ -147,24 +150,24 @@ def numeric_input(container: Any, label: str, value: float, *, min_value: float 
 def render_person_editor(person_index: int, person: dict[str, Any]) -> None:
     currencies = currency_options(st.session_state.config)
     with st.expander(f"{person['name']} · {len(person['accounts'])} account(s)", expanded=person_index == 0):
-        person["name"] = st.text_input("Person name", person["name"], key=f"person_name_{person_index}")
+        person["name"] = st.text_input("Person name", key=f"person_name_{person_index}")
         person["current_age"] = int(numeric_input(st, "Current age", float(person["current_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"current_age_{person_index}"))
         income_columns = st.columns([1.3, 0.9, 1.2, 1.3, 0.9])
         person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}")
-        person["base_income_currency"] = income_columns[1].selectbox("Currency", currencies, index=currencies.index(person["base_income_currency"]), key=f"base_income_currency_{person_index}")
+        person["base_income_currency"] = income_columns[1].selectbox("Currency", currencies, key=f"base_income_currency_{person_index}")
         person["income_growth"] = numeric_input(income_columns[2], "Income growth", float(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH)), min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}")
         person["annual_expense"] = numeric_input(income_columns[3], "Annual expense", float(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}")
-        person["annual_expense_currency"] = income_columns[4].selectbox("Expense cur.", currencies, index=currencies.index(person.get("annual_expense_currency", person["base_income_currency"])), key=f"annual_expense_currency_{person_index}")
+        person["annual_expense_currency"] = income_columns[4].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}")
         person["retirement_age"] = int(numeric_input(st, "Retirement age", float(person["retirement_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"retirement_age_{person_index}"))
-        person["tax_bracket"] = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), index=list(constants.TAX_BRACKETS).index(person["tax_bracket"]), key=f"tax_bracket_{person_index}")
+        person["tax_bracket"] = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}")
         st.caption("Tax brackets are maintained in code and selected per person.")
 
         st.markdown("**Accounts**")
         for account_index, account in enumerate(person["accounts"]):
             columns = st.columns([1.3, 1.1, 0.9, 1, 0.35])
-            account["name"] = columns[0].text_input("Account", account["name"], key=f"account_name_{person_index}_{account_index}")
+            account["name"] = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}")
             account["balance"] = numeric_input(columns[1], "Balance", float(account["balance"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}")
-            account["currency"] = columns[2].selectbox("Currency", currencies, index=currencies.index(account["currency"]), key=f"account_currency_{person_index}_{account_index}")
+            account["currency"] = columns[2].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}")
             account["return_rate"] = numeric_input(columns[3], "Return rate", float(account["return_rate"]), min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_{person_index}_{account_index}")
             if columns[4].button("×", key=f"remove_account_{person_index}_{account_index}"):
                 person["accounts"].pop(account_index)
