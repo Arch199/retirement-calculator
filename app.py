@@ -63,6 +63,61 @@ def sanitize_numeric_input(value: Any) -> float:
     return float(cleaned)
 
 
+def sync_session_state_from_config(config: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
+    target = st.session_state if state is None else state
+    widget_keys: list[str] = ["inflation_rate", "life_expectancy", "starting_year"]
+    widget_keys.extend(f"exchange_rate_{currency}" for currency in config.get("currencies", {}))
+    for person_index, person in enumerate(config.get("people", [])):
+        widget_keys.extend(
+            [
+                f"person_name_{person_index}",
+                f"current_age_{person_index}",
+                f"base_income_{person_index}",
+                f"base_income_currency_{person_index}",
+                f"income_growth_{person_index}",
+                f"annual_expense_{person_index}",
+                f"annual_expense_currency_{person_index}",
+                f"retirement_age_{person_index}",
+                f"tax_bracket_{person_index}",
+            ]
+        )
+        for account_index, account in enumerate(person.get("accounts", [])):
+            widget_keys.extend(
+                [
+                    f"account_name_{person_index}_{account_index}",
+                    f"balance_{person_index}_{account_index}",
+                    f"account_currency_{person_index}_{account_index}",
+                    f"return_rate_{person_index}_{account_index}",
+                ]
+            )
+    for key in widget_keys:
+        target.pop(key, None)
+
+    assumptions = config.get("assumptions", {})
+    target["inflation_rate"] = str(assumptions.get("inflation_rate", 0.0))
+    target["life_expectancy"] = str(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY))
+    target["starting_year"] = str(assumptions.get("starting_year", constants.DEFAULT_STARTING_YEAR))
+    for currency, rate in config.get("currencies", {}).items():
+        target[f"exchange_rate_{currency}"] = str(rate)
+
+    for person_index, person in enumerate(config.get("people", [])):
+        target[f"person_name_{person_index}"] = str(person.get("name", ""))
+        target[f"current_age_{person_index}"] = str(person.get("current_age", constants.DEFAULT_CURRENT_AGE))
+        target[f"base_income_{person_index}"] = str(person.get("base_income", constants.DEFAULT_BASE_INCOME))
+        target[f"base_income_currency_{person_index}"] = person.get("base_income_currency", constants.DEFAULT_CURRENCY)
+        target[f"income_growth_{person_index}"] = str(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH))
+        target[f"annual_expense_{person_index}"] = str(person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))
+        target[f"annual_expense_currency_{person_index}"] = person.get("annual_expense_currency", person.get("base_income_currency", constants.DEFAULT_CURRENCY))
+        target[f"retirement_age_{person_index}"] = str(person.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE))
+        target[f"tax_bracket_{person_index}"] = person.get("tax_bracket", constants.DEFAULT_TAX_BRACKET)
+        for account_index, account in enumerate(person.get("accounts", [])):
+            target[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
+            target[f"balance_{person_index}_{account_index}"] = str(account.get("balance", constants.UI_MIN_MONEY))
+            target[f"account_currency_{person_index}_{account_index}"] = account.get("currency", constants.DEFAULT_CURRENCY)
+            target[f"return_rate_{person_index}_{account_index}"] = str(account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))
+    return target
+
+
 def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None) -> float:
     raw_value = container.text_input(label, value=str(value), key=key)
     try:
@@ -113,6 +168,7 @@ def main() -> None:
     if "config" not in st.session_state:
         st.session_state.config = default_config()
     config = prepare_config(st.session_state.config)
+    sync_session_state_from_config(config, st.session_state)
     assumptions = config["assumptions"]
     currencies = currency_options(config)
 
@@ -131,7 +187,8 @@ def main() -> None:
         st.header("Plan files")
         uploaded = st.file_uploader("Load JSON plan", type="json")
         if uploaded is not None and st.button("Load uploaded plan"):
-            st.session_state.config = json.load(uploaded)
+            loaded_config = prepare_config(json.load(uploaded))
+            st.session_state.config = loaded_config
             st.rerun()
         st.download_button("Save plan as JSON", data=json.dumps(config, indent=2), file_name="retirement-plan.json", mime="application/json")
 

@@ -1,7 +1,16 @@
 import pandas as pd
 import pytest
 
-from app import TAX_BRACKETS, build_portfolio_chart, default_config, format_portfolio_tooltip, progressive_tax, project_retirement, sanitize_numeric_input
+from app import (
+    TAX_BRACKETS,
+    build_portfolio_chart,
+    default_config,
+    format_portfolio_tooltip,
+    progressive_tax,
+    project_retirement,
+    sanitize_numeric_input,
+    sync_session_state_from_config,
+)
 
 
 def test_format_portfolio_tooltip_uses_thousands_separators() -> None:
@@ -33,6 +42,30 @@ def test_progressive_tax_uses_marginal_rates() -> None:
     assert progressive_tax(50000.0, brackets) == 9000.0
     assert progressive_tax(60000.0, brackets) == 12000.0
     assert progressive_tax(-1.0, brackets) == 0.0
+
+
+def test_sync_session_state_from_config_updates_widget_values() -> None:
+    config = default_config()
+    config["assumptions"]["inflation_rate"] = 0.04
+    config["people"][0].update({
+        "current_age": 35,
+        "base_income": 123456,
+        "annual_expense": 45678,
+        "retirement_age": 65,
+        "tax_bracket": "US federal 2026",
+    })
+    config["people"][0]["accounts"][0].update({"name": "Brokerage", "balance": 54321.0, "currency": "USD", "return_rate": 0.07})
+    state: dict[str, object] = {}
+
+    sync_session_state_from_config(config, state)
+
+    assert state["inflation_rate"] == "0.04"
+    assert state["current_age_0"] == "35"
+    assert state["base_income_0"] == "123456"
+    assert state["annual_expense_0"] == "45678"
+    assert state["retirement_age_0"] == "65"
+    assert state["balance_0_0"] == "54321.0"
+    assert state["return_rate_0_0"] == "0.07"
 
 
 def test_projection_includes_starting_year_and_configured_horizon() -> None:
