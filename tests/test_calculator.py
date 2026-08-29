@@ -1,4 +1,4 @@
-from app import default_config, progressive_tax, project_retirement
+from app import TAX_BRACKETS, default_config, progressive_tax, project_retirement
 
 
 def test_progressive_tax_uses_marginal_rates() -> None:
@@ -68,3 +68,11 @@ def test_projection_converts_mixed_currency_accounts_to_display_currency() -> No
     projection = project_retirement(config)
 
     assert projection.iloc[0]["Portfolio"] == 50.0
+
+
+def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> None:
+    config = default_config()
+
+    assert set(config["currencies"]) == {"USD", "HKD", "AUD"}
+    assert set(TAX_BRACKETS) == {"US federal 2026", "Hong Kong salaries tax 2025/26"}
+    assert config["people"][0]["tax_bracket"] == "US federal 2026"

@@ -17,7 +17,9 @@ This repository contains a single-file Streamlit retirement calculator in `app.p
 
 - Monetary inputs must carry a currency code.
 - Account returns are set per account.
-- Tax brackets are set per person; bracket limits carry their own currency.
+- Tax brackets are selected per person from the code-defined `TAX_BRACKETS` presets. Do not make bracket rows user-editable.
+- The current presets are US federal 2026 and Hong Kong salaries tax 2025/26; preserve their source currencies when converting thresholds.
+- Default currencies are USD, HKD, and AUD.
 - Exchange rates in `config["currencies"]` mean: one unit of the currency equals this many USD.
 - The display currency must be selected from currencies present in the plan.
 - Preserve JSON download/upload compatibility when changing the configuration shape.
