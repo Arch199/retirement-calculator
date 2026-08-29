@@ -257,3 +257,11 @@ def account_summary(config: dict[str, Any]) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows)
+
+
+def year_money_runs_out(projection: pd.DataFrame) -> int | None:
+    """Return the year when portfolio first reaches zero or negative, or None if it never happens."""
+    for _, row in projection.iterrows():
+        if row["Portfolio"] <= 0:
+            return int(row["Year"])
+    return None

@@ -265,7 +265,11 @@ def main() -> None:
     metrics[0].metric("Starting portfolio", money(total_balance, display_currency))
     if overall_projection is not None:
         ending_balance = float(overall_projection.iloc[-1]["Portfolio"])
-        metrics[1].metric("Projected ending portfolio", money(ending_balance, display_currency), delta=money(ending_balance - total_balance, display_currency))
+        running_out_year = calculator.year_money_runs_out(overall_projection)
+        if running_out_year is not None:
+            metrics[1].metric("Projected ending portfolio", f"Runs out {running_out_year}")
+        else:
+            metrics[1].metric("Projected ending portfolio", money(ending_balance, display_currency), delta=money(ending_balance - total_balance, display_currency))
     else:
         metrics[1].metric("Projected ending portfolio", "—")
     metrics[2].metric("People", len(config["people"]))

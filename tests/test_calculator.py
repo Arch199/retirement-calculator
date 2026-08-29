@@ -370,3 +370,51 @@ def test_projection_formatting_ignores_text_columns() -> None:
 
     assert "Phase" not in currency_columns
     assert "Accumulation" in styled_projection.to_html()
+
+
+def test_projection_returns_year_money_runs_out() -> None:
+    # Test case: money runs out during projection
+    config = default_config()
+    config["people"][0]["accounts"][0]["balance"] = 100.0
+    config["people"][0]["accounts"][0]["return_rate"] = 0.0
+    config["people"][0]["current_age"] = 40
+    config["people"][0]["retirement_age"] = 65
+    config["people"][0]["base_income"] = 0.0
+    config["people"][0]["annual_expense"] = 50.0  # Expense exceeds return
+    config["assumptions"]["years"] = 30  # Long projection
+    config["assumptions"]["starting_year"] = 2026
+
+    projection = project_retirement(config)
+
+    # Find the year when portfolio reaches 0
+    running_out_year = None
+    for i, row in projection.iterrows():
+        if row["Portfolio"] <= 0:
+            running_out_year = row["Year"]
+            break
+
+    # Should find a year when money runs out
+    assert running_out_year is not None
+    assert running_out_year == 2026 + 25  # Runs out after retirement age (65-40=25 years to retire, then 2 years to deplete 100 at 50/year)
+
+    # Test case: money doesn't run out
+    config2 = default_config()
+    config2["people"][0]["accounts"][0]["balance"] = 10000.0
+    config2["people"][0]["accounts"][0]["return_rate"] = 0.10
+    config2["people"][0]["current_age"] = 40
+    config2["people"][0]["retirement_age"] = 65
+    config2["people"][0]["base_income"] = 0.0
+    config2["people"][0]["annual_expense"] = 100.0  # Small expense
+    config2["assumptions"]["years"] = 30
+    config2["assumptions"]["starting_year"] = 2026
+
+    projection2 = project_retirement(config2)
+
+    # Money should not run out during projection
+    running_out_year2 = None
+    for i, row in projection2.iterrows():
+        if row["Portfolio"] <= 0:
+            running_out_year2 = row["Year"]
+            break
+
+    assert running_out_year2 is None
