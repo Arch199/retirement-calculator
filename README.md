@@ -45,6 +45,43 @@ Streamlit will print a local URL, usually `http://localhost:8501`.
 
 The portfolio total is derived from account balances. During accumulation, account return rates and person contributions grow the portfolio. During retirement, contributions stop and person income needs drive withdrawals and taxes. All monetary values are converted to a common USD calculation basis and results are converted into the selected display currency. New plans use HKD as the default input and display currency.
 
+## Assumptions and model behavior
+
+This calculator uses a phased retirement model rather than a single lifetime cashflow model:
+
+- Each person has a `current_age` and a `retirement_age`.
+- A person is considered retired when their age is greater than or equal to `retirement_age`.
+- The year is classified as:
+  - `Accumulation` when nobody has retired yet,
+  - `Transition` when at least one person is retired but not everyone is retired,
+  - `Retirement` when everyone is retired.
+- During the `Accumulation` phase, the portfolio is treated as a working portfolio, not a retirement drawdown portfolio. Salary income and tax are modeled for people who are still working, and contributions are added to accounts. In this phase, `Income need`, `Withdrawal`, `Estimated tax`, and `Net cash need` are intentionally zero because there are no retiree withdrawals yet.
+- During the `Transition` and `Retirement` phases, only the retired population creates a spending need. The model computes `income_need` as the sum of annual expenses for people who are retired.
+- `Withdrawal` is capped at the available portfolio and the retired-person expense need for that year.
+- `Estimated tax` is the marginal tax on the retiree withdrawal amount, using that person's selected tax-bracket preset.
+- `Net cash need` is the withdrawal plus tax amount needed from the portfolio in that year.
+
+## Calculation flow
+
+The yearly projection follows this pattern:
+
+1. Convert all account balances and income/expense values into USD using the configured exchange rates.
+2. For each year, calculate each person's age and retirement state.
+3. If nobody is retired yet:
+   - working people earn income,
+   - annual expenses reduce surplus income,
+   - taxes are applied to earnings after expenses,
+   - the remaining surplus is added back into their accounts in proportion to each account balance,
+   - account returns are then applied to the portfolio.
+4. Once at least one person is retired:
+   - `income_need` becomes the total annual spending requirement of the retired people,
+   - `withdrawal_need` is the smaller of the retired spending need and the current portfolio,
+   - tax is estimated on the retiree withdrawal using the selected marginal tax bracket,
+   - the portfolio is reduced proportionally across the person's accounts by the withdrawal plus tax.
+5. All USD values are converted back to the configured display currency for reporting.
+
+This means the calculator is designed to model contributions and growth during working years, then cash withdrawals and taxes after retirement starts.
+
 ## JSON Plans
 
 Plans contain three main sections:
