@@ -16,7 +16,9 @@ This repository contains a single-file Streamlit retirement calculator in `app.p
 ## Configuration Rules
 
 - Monetary inputs must carry a currency code.
-- Account returns are set per account.
+- Income is set per person; account balances and total return rates are set per account.
+- Portfolio totals are derived from account balances; do not add a duplicate global portfolio input.
+- Inflation, projection years, and starting year remain global assumptions.
 - Tax brackets are selected per person from the code-defined `TAX_BRACKETS` presets. Do not make bracket rows user-editable.
 - The current presets are US federal 2026 and Hong Kong salaries tax 2025/26; preserve their source currencies when converting thresholds.
 - Default currencies are USD, HKD, and AUD.

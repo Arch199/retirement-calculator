@@ -1,3 +1,5 @@
+import pytest
+
 from app import TAX_BRACKETS, default_config, progressive_tax, project_retirement
 
 
@@ -26,9 +28,9 @@ def test_projection_includes_starting_year_and_configured_horizon() -> None:
     assert projection.iloc[0]["Portfolio"] == 250000.0
 
 
-def test_sidebar_portfolio_scales_account_allocations() -> None:
+def test_portfolio_total_is_derived_from_account_balances() -> None:
     config = default_config()
-    config["assumptions"]["current_portfolio"] = 100000.0
+    config["people"][0]["accounts"][0]["balance"] = 100000.0
     config["assumptions"]["years"] = 0
 
     projection = project_retirement(config)
@@ -39,25 +41,22 @@ def test_sidebar_portfolio_scales_account_allocations() -> None:
 def test_account_returns_are_applied_independently() -> None:
     config = default_config()
     config["assumptions"]["years"] = 1
-    config["assumptions"]["base_income"] = 0.0
-    config["assumptions"]["static_extra_income"] = 0.0
-    config["assumptions"]["dividend_yield"] = 0.0
+    config["people"][0]["base_income"] = 0.0
+    config["people"][0]["extra_income"] = 0.0
     config["people"][0]["accounts"] = [
-        {"name": "Conservative", "balance": 100.0, "return": 0.0},
-        {"name": "Growth", "balance": 100.0, "return": 0.10},
+        {"name": "Conservative", "balance": 100.0, "return_rate": 0.0},
+        {"name": "Growth", "balance": 100.0, "return_rate": 0.10},
     ]
-    config["assumptions"]["current_portfolio"] = 200.0
 
     projection = project_retirement(config)
 
-    assert projection.iloc[1]["Portfolio"] == 210.0
+    assert projection.iloc[1]["Portfolio"] == pytest.approx(210.0)
 
 
 def test_projection_converts_mixed_currency_accounts_to_display_currency() -> None:
     config = default_config()
     config["assumptions"]["years"] = 0
-    config["assumptions"]["current_portfolio"] = 100.0
-    config["assumptions"]["current_portfolio_currency"] = "USD"
+    config["people"][0]["accounts"][0]["balance"] = 50.0
     config["display_currency"] = "EUR"
     config["currencies"]["EUR"] = 2.0
     config["people"][0]["accounts"] = [
@@ -74,5 +73,68 @@ def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> No
     config = default_config()
 
     assert set(config["currencies"]) == {"USD", "HKD", "AUD"}
+    assert config["display_currency"] == "HKD"
     assert set(TAX_BRACKETS) == {"US federal 2026", "Hong Kong salaries tax 2025/26"}
     assert config["people"][0]["tax_bracket"] == "US federal 2026"
+    assert "inflation_rate" in config["assumptions"]
+    assert "base_income" in config["people"][0]
+    assert "return_rate" in config["people"][0]["accounts"][0]
+
+
+def test_projection_separates_accumulation_and_retirement() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 3
+    person = config["people"][0]
+    person.update({"current_age": 40, "base_income": 10.0, "extra_income": 0.0, "annual_contribution": 100.0, "retirement_age": 42})
+    person["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
+
+    projection = project_retirement(config)
+
+    assert list(projection["Phase"]) == ["Accumulation", "Accumulation", "Retirement", "Retirement"]
+    assert list(projection["Age"]) == [40, 41, 42, 43]
+    assert list(projection["Contributions"]) == [0.0, 100.0, 0.0, 0.0]
+    assert projection.iloc[1]["Withdrawal"] == 0.0
+    assert projection.iloc[2]["Withdrawal"] > 0.0
+
+
+def test_people_can_have_different_retirement_ages() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 4
+    config["people"][0].update({"name": "Early", "current_age": 40, "retirement_age": 41, "base_income": 10.0})
+    config["people"].append({
+        "name": "Later", "current_age": 40, "retirement_age": 43, "base_income": 20.0,
+        "base_income_currency": "USD", "extra_income": 0.0, "extra_income_currency": "USD",
+        "annual_contribution": 0.0, "annual_contribution_currency": "USD",
+        "tax_bracket": "US federal 2026",
+        "accounts": [{"name": "Later account", "balance": 1000.0, "currency": "USD", "return_rate": 0.0}],
+    })
+
+    projection = project_retirement(config)
+
+    assert projection.iloc[0]["Phase"] == "Accumulation"
+    assert projection.iloc[1]["Phase"] == "Transition"
+    assert projection.iloc[3]["Phase"] == "Retirement"
+
+
+def test_projection_can_group_portfolio_by_person_or_account() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 0
+    config["people"][0]["accounts"].append({"name": "Second", "balance": 500.0, "currency": "USD", "return_rate": 0.0})
+
+    by_person = project_retirement(config, group_by="Person")
+    by_account = project_retirement(config, group_by="Account")
+
+    assert list(by_person["Group"]) == ["Primary"]
+    assert set(by_account["Group"]) == {"Taxable brokerage", "Second"}
+    assert by_account.groupby("Year")["Portfolio"].sum().iloc[0] == by_person.iloc[0]["Portfolio"]
+    assert set(by_person["Group"]) == {"Primary"}
+
+
+def test_projection_formatting_ignores_text_columns() -> None:
+    projection = project_retirement(default_config())
+    currency_columns = projection.select_dtypes(include="number").columns.difference(["Year"])
+
+    styled_projection = projection.style.format({column: "${:,.0f}" for column in currency_columns})
+
+    assert "Phase" not in currency_columns
+    assert "Accumulation" in styled_projection.to_html()
