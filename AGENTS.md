@@ -1,0 +1,43 @@
+# Agent Instructions
+
+## Project
+
+This repository contains a single-file Streamlit retirement calculator in `app.py`. The app models a configurable retirement plan with global assumptions, multiple people, multiple accounts per person, progressive tax brackets, and mixed currencies.
+
+## Code Structure
+
+- Keep pure calculation logic in `app.py` above the Streamlit rendering functions.
+- `progressive_tax` owns marginal tax-bracket calculation.
+- `project_retirement` owns yearly projection logic and returns a Pandas dataframe.
+- `account_summary` owns current-holdings rollups.
+- `prepare_config` handles defaults for plans loaded from JSON and must remain backward compatible with older plans.
+- Monetary values are converted to USD for calculations and converted to `display_currency` for output.
+
+## Configuration Rules
+
+- Monetary inputs must carry a currency code.
+- Account returns are set per account.
+- Tax brackets are set per person; bracket limits carry their own currency.
+- Exchange rates in `config["currencies"]` mean: one unit of the currency equals this many USD.
+- The display currency must be selected from currencies present in the plan.
+- Preserve JSON download/upload compatibility when changing the configuration shape.
+
+## Testing
+
+Tests are in `tests/test_calculator.py` and use pytest. Add or update focused tests for every calculation or configuration behavior change.
+
+Run the suite with:
+
+```powershell
+python -m pytest -q
+```
+
+Use pytest tests for smoke checks. Do not replace them with ad hoc `python -c` assertions or other manual checks.
+
+## Editing Guidelines
+
+- Keep changes focused and preserve existing public helper names unless a change requires otherwise.
+- Avoid unrelated formatting or refactoring.
+- Do not commit changes or create branches unless explicitly requested.
+- If dependencies change, update `requirements.txt`.
+- Validate changed Python files for editor diagnostics and run the relevant pytest tests before finishing.
