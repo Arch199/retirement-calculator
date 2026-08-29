@@ -91,7 +91,9 @@ def main() -> None:
     with st.sidebar:
         st.header("Plan assumptions")
         assumptions["inflation_rate"] = numeric_input(st.sidebar, "Inflation rate", float(assumptions["inflation_rate"]), min_value=float(constants.UI_MIN_INFLATION), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key="inflation_rate")
-        assumptions["years"] = int(st.slider("Projection years", min_value=constants.UI_MIN_YEARS, max_value=constants.UI_MAX_YEARS, value=int(assumptions["years"])))
+        min_age = min((int(person.get("current_age", constants.DEFAULT_CURRENT_AGE)) for person in config["people"]), default=constants.DEFAULT_CURRENT_AGE)
+        assumptions["life_expectancy"] = int(numeric_input(st.sidebar, "Life expectancy", float(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY)), min_value=float(max(min_age, constants.UI_MIN_AGE)), max_value=float(constants.UI_MAX_AGE), step=1.0, key="life_expectancy"))
+        assumptions["years"] = max(0, assumptions["life_expectancy"] - min_age)
         assumptions["starting_year"] = int(numeric_input(st.sidebar, "Starting year", float(assumptions["starting_year"]), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="starting_year"))
         config["display_currency"] = st.selectbox("Display currency", currencies, index=currencies.index(config["display_currency"]))
         with st.expander("Exchange rates (1 unit in currency = USD)"):

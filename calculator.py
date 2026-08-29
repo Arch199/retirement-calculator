@@ -12,6 +12,7 @@ def default_config() -> dict[str, Any]:
     return {
         "assumptions": {
             "inflation_rate": constants.DEFAULT_INFLATION_RATE,
+            "life_expectancy": constants.DEFAULT_LIFE_EXPECTANCY,
             "years": constants.DEFAULT_PROJECTION_YEARS,
             "starting_year": constants.DEFAULT_STARTING_YEAR,
         },
@@ -73,13 +74,20 @@ def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
     for code, rate in constants.DEFAULT_CURRENCIES.items():
         config["currencies"].setdefault(code, rate)
     config.setdefault("display_currency", constants.DEFAULT_CURRENCY)
-    assumptions = config["assumptions"]
+    assumptions = config.setdefault("assumptions", {})
     legacy_current_age = assumptions.get("current_age", constants.DEFAULT_CURRENT_AGE)
     legacy_retirement_age = assumptions.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE)
     legacy_base = assumptions.get("base_income", constants.DEFAULT_BASE_INCOME)
     legacy_base_currency = assumptions.get("base_income_currency", constants.DEFAULT_CURRENCY)
     legacy_expense = assumptions.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)
     legacy_expense_currency = assumptions.get("annual_expense_currency", constants.DEFAULT_CURRENCY)
+    min_person_age = min((int(person.get("current_age", legacy_current_age)) for person in config.get("people", [])), default=legacy_current_age)
+    if "life_expectancy" in assumptions:
+        assumptions["life_expectancy"] = int(max(min_person_age, float(assumptions["life_expectancy"])))
+        assumptions["years"] = max(0, assumptions["life_expectancy"] - min_person_age)
+    else:
+        assumptions["years"] = max(0, int(assumptions.get("years", constants.DEFAULT_PROJECTION_YEARS)))
+        assumptions["life_expectancy"] = min_person_age + assumptions["years"]
     for person_index, person in enumerate(config["people"]):
         person.setdefault("current_age", legacy_current_age)
         if "base_income" not in person:
@@ -113,6 +121,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
     people = config["people"]
     rates = config["currencies"]
     display_currency = config["display_currency"]
+    projection_years = max(0, int(assumptions["years"]))
     account_state = [
         {
             "person": person["name"],
@@ -126,7 +135,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
     rows: list[dict[str, Any]] = []
     portfolio = sum(item["balance"] for item in account_state)
 
-    for year_index in range(int(assumptions["years"]) + 1):
+    for year_index in range(projection_years + 1):
         year = int(assumptions["starting_year"]) + year_index
         inflation_factor = (1 + float(assumptions["inflation_rate"])) ** year_index
         retired_people = {
@@ -146,7 +155,7 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
             for person in people
         }
         income_need = sum(person_expense[name] for name, retired in retired_people.items() if retired)
-        withdrawal_need = income_need
+        withdrawal_need = 0.0
         taxes = 0.0
         if year_index > 0:
             if not all_retired:
@@ -174,11 +183,12 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
                 item["balance"] *= 1 + item["return_rate"]
             portfolio = sum(item["balance"] for item in account_state)
             if any_retired:
-                withdrawal_need = min(withdrawal_need, portfolio)
+                withdrawal_need = min(income_need, portfolio)
                 for person in people:
                     if not retired_people[person["name"]]:
                         continue
-                    person_withdrawal = withdrawal_need * person_expense[person["name"]] / income_need if income_need else 0.0
+                    person_share = person_expense[person["name"]] / income_need if income_need else 0.0
+                    person_withdrawal = withdrawal_need * person_share
                     brackets = [
                         {
                             **bracket,

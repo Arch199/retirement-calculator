@@ -31,13 +31,15 @@ This repository contains a single-file Streamlit retirement calculator in `app.p
 
 Tests are in `tests/test_calculator.py` and use pytest. Add or update focused tests for every calculation or configuration behavior change.
 
+Before changing logic, add or update a failing regression test that captures the required behavior. After the fix, rerun the relevant pytest tests to confirm the behavior.
+
 Run the suite with:
 
 ```powershell
 python -m pytest -q
 ```
 
-Use pytest tests for smoke checks. Do not replace them with ad hoc `python -c` assertions or other manual checks.
+Use pytest tests for smoke checks. Do not replace them with ad hoc `python -c` assertions, notebook cells, or other manual checks. If a behavior is being validated, it belongs in a test file, not in a one-off terminal command.
 
 ## Editing Guidelines
 

@@ -23,7 +23,7 @@ def test_progressive_tax_uses_marginal_rates() -> None:
 
 def test_projection_includes_starting_year_and_configured_horizon() -> None:
     config = default_config()
-    config["assumptions"]["years"] = 5
+    config["assumptions"]["life_expectancy"] = 45
     config["assumptions"]["starting_year"] = 2030
 
     projection = project_retirement(config)
@@ -83,15 +83,40 @@ def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> No
     assert set(TAX_BRACKETS) == {"US federal 2026", "Hong Kong salaries tax 2025/26"}
     assert config["people"][0]["tax_bracket"] == "US federal 2026"
     assert "inflation_rate" in config["assumptions"]
+    assert "life_expectancy" in config["assumptions"]
     assert "base_income" in config["people"][0]
     assert "annual_expense" in config["people"][0]
     assert "income_growth" in config["people"][0]
     assert "return_rate" in config["people"][0]["accounts"][0]
 
 
+def test_projection_uses_life_expectancy_to_set_horizon() -> None:
+    config = default_config()
+    config["assumptions"]["life_expectancy"] = 42
+    config["people"][0].update({"current_age": 40, "retirement_age": 42, "base_income": 10.0, "annual_expense": 5.0, "income_growth": 0.0})
+    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
+
+    projection = project_retirement(config)
+
+    assert len(projection) == 3
+    assert projection.iloc[-1]["Year"] == config["assumptions"]["starting_year"] + 2
+
+
+def test_projection_draws_down_portfolio_after_retirement() -> None:
+    config = default_config()
+    config["assumptions"]["years"] = 2
+    config["people"][0].update({"current_age": 40, "retirement_age": 40, "base_income": 10.0, "annual_expense": 5.0, "income_growth": 0.0})
+    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
+
+    projection = project_retirement(config)
+
+    assert projection.iloc[1]["Withdrawal"] > 0.0
+    assert projection.iloc[1]["Portfolio"] < projection.iloc[0]["Portfolio"]
+
+
 def test_projection_separates_accumulation_and_retirement() -> None:
     config = default_config()
-    config["assumptions"]["years"] = 3
+    config["assumptions"]["life_expectancy"] = 43
     person = config["people"][0]
     person.update({"current_age": 40, "base_income": 10.0, "income_growth": 0.0, "annual_expense": 5.0, "retirement_age": 42})
     person["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
@@ -107,7 +132,7 @@ def test_projection_separates_accumulation_and_retirement() -> None:
 
 def test_people_can_have_different_retirement_ages() -> None:
     config = default_config()
-    config["assumptions"]["years"] = 4
+    config["assumptions"]["life_expectancy"] = 45
     config["people"][0].update({"name": "Early", "current_age": 40, "retirement_age": 41, "base_income": 10.0, "annual_expense": 0.0, "income_growth": 0.0})
     config["people"].append({
         "name": "Later", "current_age": 40, "retirement_age": 43, "base_income": 20.0,
@@ -125,7 +150,7 @@ def test_people_can_have_different_retirement_ages() -> None:
 
 def test_projection_can_group_portfolio_by_person_or_account() -> None:
     config = default_config()
-    config["assumptions"]["years"] = 0
+    config["assumptions"]["life_expectancy"] = config["people"][0]["current_age"]
     config["people"][0]["accounts"].append({"name": "Second", "balance": 500.0, "currency": "USD", "return_rate": 0.0})
 
     by_person = project_retirement(config, group_by="Person")
