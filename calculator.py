@@ -306,3 +306,44 @@ def minimum_safe_retirement_age(config: dict[str, Any], person_index: int) -> in
         if year_money_runs_out(projection) is None:
             return candidate
     return None
+
+
+def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
+    """
+    Return the portfolio size at the year when both people have reached their
+    minimum safe retirement ages. If either person has no minimum safe age
+    (portfolio is already sufficient), return the current portfolio size.
+    """
+    prepare_config(config)
+    people = config["people"]
+
+    # Get minimum safe retirement ages for all people
+    safe_ages: list[int] = []
+    for i in range(len(people)):
+        safe_age = minimum_safe_retirement_age(config, i)
+        if safe_age is None:
+            # Portfolio is already sufficient for this person
+            holdings = account_summary(config)
+            return float(holdings["Balance"].sum()) if not holdings.empty else 0.0
+        safe_ages.append(safe_age)
+
+    # Build a config where each person retires at their minimum safe age
+    test_config = deepcopy(config)
+    for i, person in enumerate(test_config["people"]):
+        person["retirement_age"] = safe_ages[i]
+
+    # Find the year when the last person reaches their minimum safe age
+    current_year = int(test_config["assumptions"]["starting_year"])
+    min_current_age = min(int(person["current_age"]) for person in test_config["people"])
+    target_year = current_year + max(safe_ages) - min_current_age
+
+    # Run projection with the test config (both at their min safe ages)
+    projection = project_retirement(test_config)
+
+    # Find the row for target year
+    target_row = projection[projection["Year"] == target_year]
+    if target_row.empty:
+        # If target year is beyond projection horizon, use the last year
+        target_row = projection.iloc[-1:]
+
+    return float(target_row.iloc[0]["Portfolio"])

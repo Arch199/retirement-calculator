@@ -35,6 +35,8 @@ MANDATORY TDD RULE: do not change calculator logic before a failing regression t
 
 This is not optional. A patch without a corresponding regression test is considered incomplete.
 
+DO NOT try to "run tests" by manually executing Python code. You should instead add tests to the test suite so they can permanently track regressions.
+
 Run the suite with:
 
 ```powershell

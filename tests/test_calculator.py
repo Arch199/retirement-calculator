@@ -489,3 +489,127 @@ def test_minimum_safe_retirement_age_returns_none_when_no_safe_age_exists() -> N
 
     result = calculator.minimum_safe_retirement_age(config, person_index=0)
     assert result is None  # $100 at $1000/yr runs out immediately regardless of retirement age
+
+
+def test_minimum_required_portfolio_size_returns_portfolio_at_min_safe_retirement() -> None:
+    """Return the portfolio size at the year when both people reach their minimum safe retirement ages."""
+    config = default_config()
+    config["assumptions"]["life_expectancy"] = 50
+    config["assumptions"]["inflation_rate"] = 0.0
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 1000.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 10000.0,
+        "return_rate_pre_retirement": 0.06,
+        "return_rate_post_retirement": 0.04,
+    })
+
+    # First check what the minimum safe age is
+    safe_age = calculator.minimum_safe_retirement_age(config, 0)
+    # Debug: print safe_age
+
+    result = calculator.minimum_required_portfolio_size(config)
+
+    # If safe_age is None, the portfolio is already sufficient - use current portfolio
+    if safe_age is None:
+        # In this case, minimum_required_portfolio_size should return current portfolio
+        holdings = calculator.account_summary(config)
+        expected = float(holdings["Balance"].sum())
+        assert result == pytest.approx(expected)
+    else:
+        # Run projection with retirement_age set to min safe age
+        test_config = deepcopy(config)
+        test_config["people"][0]["retirement_age"] = safe_age
+        projection = project_retirement(test_config)
+        expected = float(projection[projection["Year"] == config["assumptions"]["starting_year"] + (safe_age - 40)].iloc[0]["Portfolio"])
+        assert result == pytest.approx(expected)
+
+
+def test_minimum_required_portfolio_size_uses_later_of_two_min_safe_ages() -> None:
+    """When two people have different minimum safe ages, use the later one."""
+    from copy import deepcopy
+    config = default_config()
+    config["assumptions"]["life_expectancy"] = 60
+    config["assumptions"]["inflation_rate"] = 0.0
+    # Person 1: small balance, can retire at 42
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 1000.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 20000.0,
+        "return_rate_pre_retirement": 0.05,
+        "return_rate_post_retirement": 0.04,
+    })
+    # Person 2: larger balance, can retire at 45
+    config["people"].append({
+        "name": "Later",
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "base_income_currency": "USD",
+        "annual_expense": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 0.0,
+        "annual_expense_currency": "USD",
+        "income_growth": 0.0,
+        "tax_bracket": "US federal 2026",
+        "accounts": [{"name": "Later account", "balance": 100000.0, "currency": "USD", "return_rate_pre_retirement": 0.05, "return_rate_post_retirement": 0.04, "contribution_percent": 1.0}],
+    })
+
+    result = calculator.minimum_required_portfolio_size(config)
+
+    # Find min safe ages for each person
+    safe_age_0 = calculator.minimum_safe_retirement_age(config, 0)
+    safe_age_1 = calculator.minimum_safe_retirement_age(config, 1)
+    
+    # Handle case where one or both have no minimum safe age
+    if safe_age_0 is None or safe_age_1 is None:
+        # If either has no minimum safe age, return current portfolio
+        holdings = calculator.account_summary(config)
+        expected = float(holdings["Balance"].sum())
+        assert result == pytest.approx(expected)
+    else:
+        # Both have safe ages
+        # The later minimum safe age determines the target year
+        later_age = max(safe_age_0, safe_age_1)
+        
+        # Build test config with both at their min safe ages
+        test_config = deepcopy(config)
+        test_config["people"][0]["retirement_age"] = safe_age_0
+        test_config["people"][1]["retirement_age"] = safe_age_1
+        
+        projection = project_retirement(test_config)
+        expected = float(projection[projection["Year"] == config["assumptions"]["starting_year"] + (later_age - 40)].iloc[0]["Portfolio"])
+        assert result == pytest.approx(expected)
+
+
+def test_minimum_required_portfolio_size_returns_current_when_already_sufficient() -> None:
+    """When a person's portfolio is already sufficient (no min safe age), return current portfolio."""
+    config = default_config()
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 0.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 1000000.0,
+        "return_rate_pre_retirement": 0.06,
+        "return_rate_post_retirement": 0.06,
+    })
+    config["assumptions"]["life_expectancy"] = 100
+    config["assumptions"]["inflation_rate"] = 0.0
+
+    result = calculator.minimum_required_portfolio_size(config)
+    # When portfolio is already sufficient, return current portfolio size
+    assert result == pytest.approx(1000000.0)

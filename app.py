@@ -292,8 +292,8 @@ def main() -> None:
             metrics[1].metric("Projected ending portfolio", money(ending_balance, display_currency), delta=money(ending_balance - total_balance, display_currency))
     else:
         metrics[1].metric("Projected ending portfolio", "—")
-    metrics[2].metric("People", len(config["people"]))
-    metrics[3].metric("Accounts", total_accounts)
+    min_required = calculator.minimum_required_portfolio_size(config)
+    metrics[2].metric("Minimum required", money(min_required, display_currency))
 
     st.subheader("Portfolio projection")
     if allocation_errors:
