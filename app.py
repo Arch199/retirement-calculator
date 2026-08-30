@@ -213,8 +213,24 @@ def main() -> None:
         st.header("Plan assumptions")
         assumptions["inflation_rate"] = numeric_input(st.sidebar, "Inflation rate", float(assumptions["inflation_rate"]), min_value=float(constants.UI_MIN_INFLATION), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key="inflation_rate")
         assumptions["start_year"] = int(numeric_input(st.sidebar, "Start year", float(assumptions.get("start_year", constants.DEFAULT_START_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="start_year"))
-        assumptions["retirement_year"] = int(numeric_input(st.sidebar, "Retirement year", float(assumptions.get("retirement_year", constants.DEFAULT_RETIREMENT_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="retirement_year"))
         assumptions["end_year"] = int(numeric_input(st.sidebar, "End year", float(assumptions.get("end_year", constants.DEFAULT_END_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="end_year"))
+        # Ensure the saved retirement year sits inside the current range so the slider does not error.
+        saved_retirement_year = int(assumptions.get("retirement_year", constants.DEFAULT_RETIREMENT_YEAR))
+        slider_min = int(assumptions["start_year"])
+        slider_max = int(assumptions["end_year"])
+        if saved_retirement_year < slider_min:
+            saved_retirement_year = slider_min
+        elif saved_retirement_year > slider_max:
+            saved_retirement_year = slider_max
+        assumptions["retirement_year"] = int(st.sidebar.slider(
+            "Retirement year",
+            min_value=slider_min,
+            max_value=slider_max,
+            value=saved_retirement_year,
+            step=1,
+            key="retirement_year",
+            help="Year at which the plan transitions from accumulation to retirement.",
+        ))
         config["display_currency"] = st.selectbox("Display currency", currencies, index=currencies.index(config["display_currency"]))
         with st.expander("Exchange rates (1 unit in currency = USD)"):
             for currency in currencies:
