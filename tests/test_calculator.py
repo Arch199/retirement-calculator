@@ -418,3 +418,74 @@ def test_projection_returns_year_money_runs_out() -> None:
             break
 
     assert running_out_year2 is None
+
+
+def test_minimum_safe_retirement_age_returns_none_when_portfolio_survives_immediate_retirement() -> None:
+    """Return None when the portfolio is large enough to survive retirement at current age."""
+    config = default_config()
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 0.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 1000000.0,
+        "return_rate_pre_retirement": 0.06,
+        "return_rate_post_retirement": 0.06,
+    })
+    config["assumptions"]["life_expectancy"] = 100
+    config["assumptions"]["inflation_rate"] = 0.0
+
+    result = calculator.minimum_safe_retirement_age(config, person_index=0)
+    assert result is None  # $1M grows faster than expenses; no lower bound on retirement age
+
+
+def test_minimum_safe_retirement_age_finds_minimum_safe_age() -> None:
+    """Return the lowest retirement age where money does not run out before death."""
+    # $10K balance, $1000/yr expense, life expectancy 50, current_age 40
+    # Projection years = 10 (age 40 to 50).
+    # Retirement at 41: 10 years of $1000 withdrawal = $0 exactly at year 10 (age 50).
+    # Reaching $0 at the death year still counts as running out, so 41 is unsafe.
+    # Retirement at 42: 9 years of $1000 withdrawal = $9000, leaving $1000. Safe.
+    config = default_config()
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 1000.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 10000.0,
+        "return_rate_pre_retirement": 0.0,
+        "return_rate_post_retirement": 0.0,
+    })
+    config["assumptions"]["life_expectancy"] = 50
+    config["assumptions"]["inflation_rate"] = 0.0
+
+    result = calculator.minimum_safe_retirement_age(config, person_index=0)
+    assert result == 42
+
+
+def test_minimum_safe_retirement_age_returns_none_when_no_safe_age_exists() -> None:
+    """Return None when money runs out regardless of retirement age chosen."""
+    config = default_config()
+    config["people"][0].update({
+        "current_age": 40,
+        "retirement_age": 65,
+        "base_income": 0.0,
+        "annual_expense_pre_retirement": 0.0,
+        "annual_expense_post_retirement": 1000.0,
+    })
+    config["people"][0]["accounts"][0].update({
+        "balance": 100.0,
+        "return_rate_pre_retirement": 0.0,
+        "return_rate_post_retirement": 0.0,
+    })
+    config["assumptions"]["life_expectancy"] = 100
+    config["assumptions"]["inflation_rate"] = 0.0
+
+    result = calculator.minimum_safe_retirement_age(config, person_index=0)
+    assert result is None  # $100 at $1000/yr runs out immediately regardless of retirement age

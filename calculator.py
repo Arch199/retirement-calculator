@@ -265,3 +265,44 @@ def year_money_runs_out(projection: pd.DataFrame) -> int | None:
         if row["Portfolio"] <= 0:
             return int(row["Year"])
     return None
+
+
+def minimum_safe_retirement_age(config: dict[str, Any], person_index: int) -> int | None:
+    """
+    Return the lowest retirement age for the given person at which the overall
+    portfolio projection does not run out of money before life expectancy.
+    Returns None if the portfolio is large enough to survive retirement at the
+    person's current age (i.e. there is no lower bound on retirement age).
+    """
+    prepare_config(config)
+    person = config["people"][person_index]
+    current_age = int(person.get("current_age", constants.DEFAULT_CURRENT_AGE))
+    life_expectancy = int(config["assumptions"].get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY))
+    if contribution_allocation_errors(config):
+        return None
+    if life_expectancy <= current_age:
+        return None
+    # Test immediate retirement first
+    immediate_config = deepcopy(config)
+    immediate_config["people"][person_index]["retirement_age"] = current_age
+    try:
+        immediate_projection = project_retirement(immediate_config)
+    except (ValueError, KeyError):
+        return None
+    if year_money_runs_out(immediate_projection) is None:
+        return None
+    # Search from current_age + 1 to life_expectancy for the lowest safe age
+    min_age = max(current_age + 1, constants.UI_MIN_AGE)
+    max_age = min(life_expectancy, constants.UI_MAX_AGE)
+    if min_age > max_age:
+        return None
+    for candidate in range(min_age, max_age + 1):
+        test_config = deepcopy(config)
+        test_config["people"][person_index]["retirement_age"] = candidate
+        try:
+            projection = project_retirement(test_config)
+        except (ValueError, KeyError):
+            return None
+        if year_money_runs_out(projection) is None:
+            return candidate
+    return None
