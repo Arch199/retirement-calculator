@@ -68,20 +68,19 @@ def sanitize_numeric_input(value: Any) -> float:
 
 
 def widget_state_keys(config: dict[str, Any]) -> list[str]:
-    keys: list[str] = ["inflation_rate", "life_expectancy", "starting_year"]
+    assumptions = config.get("assumptions", {})
+    keys: list[str] = ["inflation_rate", "start_year", "retirement_year", "end_year"]
     keys.extend(f"exchange_rate_{currency}" for currency in config.get("currencies", {}))
     for person_index, person in enumerate(config.get("people", [])):
         keys.extend(
             [
                 f"person_name_{person_index}",
-                f"current_age_{person_index}",
                 f"base_income_{person_index}",
                 f"base_income_currency_{person_index}",
                 f"income_growth_{person_index}",
                 f"annual_expense_{person_index}",
                 f"annual_expense_post_retirement_{person_index}",
                 f"annual_expense_currency_{person_index}",
-                f"retirement_age_{person_index}",
                 f"tax_bracket_{person_index}",
             ]
         )
@@ -109,22 +108,21 @@ def sync_session_state_from_config(config: dict[str, Any], state: Any | None = N
     assumptions = config.get("assumptions", {})
     values: dict[str, Any] = {
         "inflation_rate": str(assumptions.get("inflation_rate", 0.0)),
-        "life_expectancy": str(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY)),
-        "starting_year": str(assumptions.get("starting_year", constants.DEFAULT_STARTING_YEAR)),
+        "start_year": str(assumptions.get("start_year", constants.DEFAULT_START_YEAR)),
+        "retirement_year": str(assumptions.get("retirement_year", constants.DEFAULT_RETIREMENT_YEAR)),
+        "end_year": str(assumptions.get("end_year", constants.DEFAULT_END_YEAR)),
     }
     for currency, rate in config.get("currencies", {}).items():
         values[f"exchange_rate_{currency}"] = str(rate)
 
     for person_index, person in enumerate(config.get("people", [])):
         values[f"person_name_{person_index}"] = str(person.get("name", ""))
-        values[f"current_age_{person_index}"] = str(person.get("current_age", constants.DEFAULT_CURRENT_AGE))
         values[f"base_income_{person_index}"] = str(person.get("base_income", constants.DEFAULT_BASE_INCOME))
         values[f"base_income_currency_{person_index}"] = person.get("base_income_currency", constants.DEFAULT_CURRENCY)
         values[f"income_growth_{person_index}"] = str(person.get("income_growth", constants.DEFAULT_INCOME_GROWTH))
         values[f"annual_expense_{person_index}"] = str(person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)))
         values[f"annual_expense_post_retirement_{person_index}"] = str(person.get("annual_expense_post_retirement", person.get("annual_expense_pre_retirement", person.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE))))
         values[f"annual_expense_currency_{person_index}"] = person.get("annual_expense_currency", person.get("base_income_currency", constants.DEFAULT_CURRENCY))
-        values[f"retirement_age_{person_index}"] = str(person.get("retirement_age", constants.DEFAULT_RETIREMENT_AGE))
         values[f"tax_bracket_{person_index}"] = person.get("tax_bracket", constants.DEFAULT_TAX_BRACKET)
         for account_index, account in enumerate(person.get("accounts", [])):
             values[f"account_name_{person_index}_{account_index}"] = str(account.get("name", ""))
@@ -164,30 +162,6 @@ def render_person_editor(person_index: int, person: dict[str, Any], config: dict
     currencies = currency_options(config)
     with st.expander(f"{person['name']} · {len(person['accounts'])} account(s)", expanded=person_index == 0):
         person["name"] = st.text_input("Person name", key=f"person_name_{person_index}", help="Display name for this person in the plan.")
-
-        current_age = int(numeric_input(st, "Current age", float(person["current_age"]), min_value=float(constants.UI_MIN_AGE), max_value=float(constants.UI_MAX_AGE), step=1.0, key=f"current_age_{person_index}", help_text="Age today before the projection starts."))
-        person["current_age"] = current_age
-
-        life_expectancy = int(config["assumptions"].get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY))
-        slider_min = max(current_age + 1, constants.UI_MIN_AGE)
-        slider_max = min(life_expectancy, constants.UI_MAX_AGE)
-        if slider_min > slider_max:
-            slider_min = slider_max
-
-        safe_age = calculator.minimum_safe_retirement_age(config, person_index)
-        if safe_age is None:
-            safe_label = "No minimum (money lasts)"
-        else:
-            safe_label = f"Min safe: age {safe_age}"
-
-        person["retirement_age"] = int(st.slider(
-            f"Retirement age  ({safe_label})",
-            min_value=slider_min,
-            max_value=slider_max,
-            value=int(person["retirement_age"]) if slider_min <= int(person["retirement_age"]) <= slider_max else slider_min,
-            key=f"retirement_age_{person_index}",
-            help="Age at which this person enters retirement for spending and return assumptions.",
-        ))
 
         income_columns = st.columns([1.3, 0.8, 1.2])
         person["base_income"] = numeric_input(income_columns[0], "Base income", float(person["base_income"]), min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}", help_text="Annual pre-tax income in the selected currency before any growth adjustments.")
@@ -238,10 +212,9 @@ def main() -> None:
     with st.sidebar:
         st.header("Plan assumptions")
         assumptions["inflation_rate"] = numeric_input(st.sidebar, "Inflation rate", float(assumptions["inflation_rate"]), min_value=float(constants.UI_MIN_INFLATION), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key="inflation_rate")
-        min_age = min((int(person.get("current_age", constants.DEFAULT_CURRENT_AGE)) for person in config["people"]), default=constants.DEFAULT_CURRENT_AGE)
-        assumptions["life_expectancy"] = int(numeric_input(st.sidebar, "Life expectancy", float(assumptions.get("life_expectancy", constants.DEFAULT_LIFE_EXPECTANCY)), min_value=float(max(min_age, constants.UI_MIN_AGE)), max_value=float(constants.UI_MAX_AGE), step=1.0, key="life_expectancy"))
-        assumptions["years"] = max(0, assumptions["life_expectancy"] - min_age)
-        assumptions["starting_year"] = int(numeric_input(st.sidebar, "Starting year", float(assumptions["starting_year"]), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="starting_year"))
+        assumptions["start_year"] = int(numeric_input(st.sidebar, "Start year", float(assumptions.get("start_year", constants.DEFAULT_START_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="start_year"))
+        assumptions["retirement_year"] = int(numeric_input(st.sidebar, "Retirement year", float(assumptions.get("retirement_year", constants.DEFAULT_RETIREMENT_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="retirement_year"))
+        assumptions["end_year"] = int(numeric_input(st.sidebar, "End year", float(assumptions.get("end_year", constants.DEFAULT_END_YEAR)), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="end_year"))
         config["display_currency"] = st.selectbox("Display currency", currencies, index=currencies.index(config["display_currency"]))
         with st.expander("Exchange rates (1 unit in currency = USD)"):
             for currency in currencies:
@@ -262,7 +235,7 @@ def main() -> None:
         render_person_editor(person_index, person, config)
     columns = st.columns([1, 1, 4])
     if columns[0].button("Add person"):
-        config["people"].append({"name": f"Person {len(config['people']) + 1}", "current_age": constants.DEFAULT_CURRENT_AGE, "base_income": constants.DEFAULT_BASE_INCOME, "base_income_currency": constants.DEFAULT_CURRENCY, "annual_expense": constants.DEFAULT_ANNUAL_EXPENSE, "annual_expense_currency": constants.DEFAULT_CURRENCY, "income_growth": constants.DEFAULT_INCOME_GROWTH, "retirement_age": constants.DEFAULT_RETIREMENT_AGE, "tax_bracket": constants.DEFAULT_TAX_BRACKET, "accounts": []})
+        config["people"].append({"name": f"Person {len(config['people']) + 1}", "base_income": constants.DEFAULT_BASE_INCOME, "base_income_currency": constants.DEFAULT_CURRENCY, "annual_expense": constants.DEFAULT_ANNUAL_EXPENSE, "annual_expense_currency": constants.DEFAULT_CURRENCY, "income_growth": constants.DEFAULT_INCOME_GROWTH, "tax_bracket": constants.DEFAULT_TAX_BRACKET, "accounts": []})
         st.rerun()
     if len(config["people"]) > 1 and columns[1].button("Remove last person"):
         config["people"].pop()
