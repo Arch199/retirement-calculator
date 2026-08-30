@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 
+@dataclass(frozen=True, slots=True)
+class TaxBracket:
+    up_to: float
+    currency: str
+    rate: float
+
+
+# FIXME: Use TaxBracket class
 TAX_BRACKETS = {
     "US federal 2026": [
         {"up_to": 12400.0, "currency": "USD", "rate": 0.10},
@@ -23,6 +32,7 @@ TAX_BRACKETS = {
     ],
 }
 
+# FIXME: Immutable dictionary, then we don't need deepcopy?
 DEFAULT_CURRENCIES = {"USD": 1.0, "HKD": 0.128, "AUD": 0.66}
 DEFAULT_TAX_BRACKET = "US federal 2026"
 DEFAULT_CURRENCY = "HKD"
@@ -52,6 +62,7 @@ UI_MAX_YEAR = 2200
 UI_MIN_EXCHANGE_RATE = 0.000001
 UI_EXCHANGE_RATE_STEP = 0.01
 
+# FIXME: Make a nice immutable dataclass for Config
 def default_config() -> dict[str, Any]:
     return {
         "assumptions": {

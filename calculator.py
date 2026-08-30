@@ -24,6 +24,7 @@ def progressive_tax(income: float, brackets: list[dict[str, Any]]) -> float:
     return tax
 
 
+# FIXME: Remove all backwards compatibility logic.
 def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
     """Fill currency defaults so older saved plans remain loadable."""
     config.setdefault("currencies", deepcopy(constants.DEFAULT_CURRENCIES))
