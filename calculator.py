@@ -1,134 +1,72 @@
 from __future__ import annotations
 
 import math
-from copy import deepcopy
 from typing import Any
 
 import pandas as pd
 
 import constants
+from constants import Account, Assumptions, Config, Person, TaxBracket, TaxSchedule
+
+__all__ = [
+    "progressive_tax",
+    "prepare_config",
+    "person_contribution_allocation_error",
+    "contribution_allocation_errors",
+    "to_usd",
+    "from_usd",
+    "project_retirement",
+    "account_summary",
+    "year_money_runs_out",
+    "minimum_required_portfolio_size",
+    "minimum_safe_retirement_year",
+]
 
 
-def progressive_tax(income: float, brackets: list[dict[str, Any]]) -> float:
+def progressive_tax(income: float, brackets: TaxSchedule) -> float:
     """Return tax for income using ordered upper bounds and marginal rates."""
     taxable = max(0.0, income)
     tax = 0.0
     lower_bound = 0.0
-    for bracket in sorted(brackets, key=lambda item: float("inf") if item["up_to"] is None else item["up_to"]):
-        upper_bound = float("inf") if bracket["up_to"] is None else max(lower_bound, float(bracket["up_to"]))
+    for bracket in sorted(brackets, key=lambda item: float("inf") if item.up_to is None else item.up_to):
+        upper_bound = float("inf") if bracket.up_to is None else max(lower_bound, float(bracket.up_to))
         portion = max(0.0, min(taxable, upper_bound) - lower_bound)
-        tax += portion * float(bracket["rate"])
+        tax += portion * float(bracket.rate)
         lower_bound = upper_bound
         if taxable <= upper_bound:
             break
     return tax
 
 
-# FIXME: Remove all backwards compatibility logic.
-def prepare_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Fill currency defaults so older saved plans remain loadable."""
-    config.setdefault("currencies", deepcopy(constants.DEFAULT_CURRENCIES))
-    for code, rate in constants.DEFAULT_CURRENCIES.items():
-        config["currencies"].setdefault(code, rate)
-    config.setdefault("display_currency", constants.DEFAULT_CURRENCY)
-    assumptions = config.setdefault("assumptions", {})
-    legacy_base = assumptions.get("base_income", constants.DEFAULT_BASE_INCOME)
-    legacy_base_currency = assumptions.get("base_income_currency", constants.DEFAULT_CURRENCY)
-    legacy_expense = assumptions.get("annual_expense", constants.DEFAULT_ANNUAL_EXPENSE)
-    legacy_expense_currency = assumptions.get("annual_expense_currency", constants.DEFAULT_CURRENCY)
-    # Backward compatibility: translate old per-person age fields and old
-    # global age/years fields to the new global year fields.
-    if not {"start_year", "retirement_year", "end_year"}.issubset(assumptions):
-        legacy_starting_year = assumptions.get("starting_year", constants.DEFAULT_START_YEAR)
-        legacy_years = assumptions.get("years")
-        legacy_life_expectancy = assumptions.get("life_expectancy")
-        assumptions.setdefault("start_year", int(legacy_starting_year))
-        if "retirement_year" not in assumptions:
-            people = config.get("people", [])
-            if people:
-                min_current_age = min(
-                    (int(person.get("current_age", 40)) for person in people),
-                    default=40,
-                )
-                min_retirement_age = min(
-                    (int(person.get("retirement_age", 65)) for person in people),
-                    default=65,
-                )
-                assumptions["retirement_year"] = int(legacy_starting_year) + max(0, min_retirement_age - min_current_age)
-            else:
-                assumptions["retirement_year"] = constants.DEFAULT_RETIREMENT_YEAR
-        if "end_year" not in assumptions:
-            people = config.get("people", [])
-            min_current_age = min(
-                (int(person.get("current_age", 40)) for person in people),
-                default=40,
-            )
-            life_target = int(legacy_life_expectancy) if legacy_life_expectancy is not None else (min_current_age + int(legacy_years) if legacy_years is not None else constants.DEFAULT_END_YEAR)
-            assumptions["end_year"] = int(legacy_starting_year) + max(0, life_target - min_current_age)
-    assumptions["start_year"] = int(assumptions["start_year"])
-    assumptions["retirement_year"] = int(assumptions["retirement_year"])
-    assumptions["end_year"] = int(assumptions["end_year"])
+# FIXME: The Config class itself should validate upon construction that these properties hold
+def prepare_config(config: Config) -> Config:
+    """Clamp year order and ensure all defaults are set. Mutates and returns the config."""
     # Clamp so the order start_year <= retirement_year <= end_year holds.
-    if assumptions["retirement_year"] < assumptions["start_year"]:
-        assumptions["retirement_year"] = assumptions["start_year"]
-    if assumptions["end_year"] < assumptions["retirement_year"]:
-        assumptions["end_year"] = assumptions["retirement_year"]
-    for person_index, person in enumerate(config.get("people", [])):
-        if "base_income" not in person:
-            person["base_income"] = legacy_base if person_index == 0 else constants.DEFAULT_BASE_INCOME
-        person.setdefault("base_income_currency", legacy_base_currency)
-        person.setdefault("annual_expense", legacy_expense)
-        legacy_expense_value = person.get("annual_expense")
-        if legacy_expense_value is not None:
-            if "annual_expense_pre_retirement" not in person or float(person.get("annual_expense_pre_retirement", 0.0)) == 0.0:
-                person["annual_expense_pre_retirement"] = float(legacy_expense_value)
-            if "annual_expense_post_retirement" not in person or float(person.get("annual_expense_post_retirement", 0.0)) == 0.0:
-                person["annual_expense_post_retirement"] = float(legacy_expense_value)
-        person.setdefault("annual_expense_pre_retirement", person.get("annual_expense", legacy_expense))
-        person.setdefault("annual_expense_post_retirement", person.get("annual_expense", legacy_expense))
-        person.setdefault("annual_expense_currency", legacy_expense_currency)
-        person.setdefault("income_growth", constants.DEFAULT_INCOME_GROWTH)
-        person.setdefault("tax_bracket", constants.DEFAULT_TAX_BRACKET)
-        if person["tax_bracket"] not in constants.TAX_BRACKETS:
-            person["tax_bracket"] = constants.DEFAULT_TAX_BRACKET
-        # Strip obsolete per-person age fields
-        person.pop("current_age", None)
-        person.pop("retirement_age", None)
-        for account in person.get("accounts", []):
-            account.setdefault("currency", constants.DEFAULT_CURRENCY)
-            legacy_return_rate = account.get("return_rate")
-            if legacy_return_rate is not None and (
-                "return_rate_pre_retirement" not in account
-                or float(account.get("return_rate_pre_retirement", constants.DEFAULT_EXPECTED_RETURN)) == constants.DEFAULT_EXPECTED_RETURN
-            ):
-                account["return_rate_pre_retirement"] = float(legacy_return_rate)
-            if legacy_return_rate is not None and (
-                "return_rate_post_retirement" not in account
-                or float(account.get("return_rate_post_retirement", constants.DEFAULT_EXPECTED_RETURN)) == constants.DEFAULT_EXPECTED_RETURN
-            ):
-                account["return_rate_post_retirement"] = float(legacy_return_rate)
-            account.setdefault("return_rate_pre_retirement", account.get("pre_retirement_return_rate", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN))
-            account.setdefault("return_rate_post_retirement", account.get("post_retirement_return_rate", account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)))
-            account["return_rate"] = account.get("return_rate_pre_retirement", legacy_return_rate if legacy_return_rate is not None else constants.DEFAULT_EXPECTED_RETURN)
-            account.setdefault("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)
+    if config.assumptions.retirement_year < config.assumptions.start_year:
+        config.assumptions.retirement_year = config.assumptions.start_year
+    if config.assumptions.end_year < config.assumptions.retirement_year:
+        config.assumptions.end_year = config.assumptions.retirement_year
+    # Ensure default tax bracket
+    for person in config.people:
+        if person.tax_bracket not in constants.TAX_BRACKETS:
+            person.tax_bracket = constants.DEFAULT_TAX_BRACKET
     return config
 
 
-def person_contribution_allocation_error(person: dict[str, Any]) -> str | None:
+def person_contribution_allocation_error(person: Person) -> str | None:
     """Return an error if this person's account contribution rates do not sum to 1."""
-    accounts = person.get("accounts", [])
-    if not accounts:
+    if not person.accounts:
         return None
-    total = sum(float(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)) for account in accounts)
+    total = sum(account.contribution_percent for account in person.accounts)
     if math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
         return None
-    return f"{person.get('name', 'This person')}: contribution rates must sum to 1 (currently {format(total, '.10g')})."
+    return f"{person.name}: contribution rates must sum to 1 (currently {format(total, '.10g')})."
 
 
-def contribution_allocation_errors(config: dict[str, Any]) -> list[str]:
+def contribution_allocation_errors(config: Config) -> list[str]:
     """Return a message per person whose account contribution rates do not sum to 1."""
     prepare_config(config)
-    return [error for person in config.get("people", []) if (error := person_contribution_allocation_error(person))]
+    return [error for person in config.people if (error := person_contribution_allocation_error(person))]
 
 
 def to_usd(value: float, currency: str, rates: dict[str, float]) -> float:
@@ -140,47 +78,52 @@ def from_usd(value: float, currency: str, rates: dict[str, float]) -> float:
     return value / rate if rate else 0.0
 
 
-def project_retirement(config: dict[str, Any], group_by: str | None = None) -> pd.DataFrame:
+def project_retirement(config: Config, group_by: str | None = None) -> pd.DataFrame:
+    """Project retirement balances over time and return a DataFrame."""
     prepare_config(config)
     allocation_errors = contribution_allocation_errors(config)
     if allocation_errors:
         raise ValueError(" ".join(allocation_errors))
-    assumptions = config["assumptions"]
-    people = config["people"]
-    rates = config["currencies"]
-    display_currency = config["display_currency"]
-    start_year = int(assumptions["start_year"])
-    retirement_year = int(assumptions["retirement_year"])
-    end_year = int(assumptions["end_year"])
+    assumptions = config.assumptions
+    people = config.people
+    rates = config.currencies
+    display_currency = config.display_currency
+    start_year = assumptions.start_year
+    retirement_year = assumptions.retirement_year
+    end_year = assumptions.end_year
     projection_years = max(0, end_year - start_year)
-    account_state = [
+    account_state: list[dict[str, Any]] = [
         {
-            "person": person["name"],
-            "account": account["name"],
-            "balance": to_usd(float(account["balance"]), account["currency"], rates),
-            "return_rate_pre_retirement": float(account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))),
-            "return_rate_post_retirement": float(account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)))),
-            "contribution_percent": float(account.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT)),
+            "person": person.name,
+            "account": account.name,
+            "balance": to_usd(account.balance, account.currency, rates),
+            "return_rate_pre_retirement": account.return_rate_pre_retirement,
+            "return_rate_post_retirement": account.return_rate_post_retirement,
+            "contribution_percent": account.contribution_percent,
         }
         for person in people
-        for account in person["accounts"]
+        for account in person.accounts
     ]
     rows: list[dict[str, Any]] = []
     portfolio = sum(item["balance"] for item in account_state)
 
     for year_index in range(projection_years + 1):
         year = start_year + year_index
-        inflation_factor = (1 + float(assumptions["inflation_rate"])) ** year_index
+        inflation_factor = (1 + assumptions.inflation_rate) ** year_index
         all_retired = year >= retirement_year
         any_retired = all_retired  # global retirement applies to everyone at once
         contributions = 0.0
         person_income = {
-            person["name"]: to_usd(float(person["base_income"]), person["base_income_currency"], rates)
-            * ((1 + float(person.get("income_growth", 0.0))) ** year_index)
+            person.name: to_usd(person.base_income, person.base_income_currency, rates)
+            * ((1 + person.income_growth) ** year_index)
             for person in people
         }
         person_expense = {
-            person["name"]: to_usd(float(person.get("annual_expense_post_retirement" if all_retired else "annual_expense_pre_retirement", person.get("annual_expense", 0.0))), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
+            person.name: to_usd(
+                person.annual_expense_post_retirement if all_retired else person.annual_expense_pre_retirement,
+                person.annual_expense_currency,
+                rates,
+            ) * inflation_factor
             for person in people
         }
         income_need = sum(person_expense.values()) if all_retired else 0.0
@@ -189,20 +132,21 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
         if year_index > 0:
             if not all_retired:
                 for person in people:
-                    annual_income = person_income[person["name"]]
-                    annual_expense = to_usd(float(person.get("annual_expense_pre_retirement", person.get("annual_expense", 0.0))), person.get("annual_expense_currency", person["base_income_currency"]), rates) * inflation_factor
+                    annual_income = person_income[person.name]
+                    annual_expense = to_usd(person.annual_expense_pre_retirement, person.annual_expense_currency, rates) * inflation_factor
                     brackets = [
-                        {
-                            **bracket,
-                            "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor,
-                        }
-                        for bracket in constants.TAX_BRACKETS[person["tax_bracket"]]
+                        TaxBracket(
+                            up_to=None if bracket.up_to is None else to_usd(bracket.up_to, bracket.currency, rates) * inflation_factor,
+                            currency=bracket.currency,
+                            rate=bracket.rate,
+                        )
+                        for bracket in constants.TAX_BRACKETS[person.tax_bracket]
                     ]
                     person_tax = progressive_tax(max(0.0, annual_income), brackets)
                     person_contribution = max(0.0, annual_income - annual_expense - person_tax)
-                    person_accounts = [item for item in account_state if item["person"] == person["name"]]
+                    person_accounts = [item for item in account_state if item["person"] == person.name]
                     for item in person_accounts:
-                        item["balance"] += person_contribution * float(item.get("contribution_percent", constants.DEFAULT_CONTRIBUTION_PERCENT))
+                        item["balance"] += person_contribution * item["contribution_percent"]
                     contributions += person_contribution
                     taxes += person_tax
             for item in account_state:
@@ -212,14 +156,15 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
             if any_retired:
                 withdrawal_need = min(income_need, portfolio)
                 for person in people:
-                    person_share = person_expense[person["name"]] / income_need if income_need else 0.0
+                    person_share = person_expense[person.name] / income_need if income_need else 0.0
                     person_withdrawal = withdrawal_need * person_share
                     brackets = [
-                        {
-                            **bracket,
-                            "up_to": None if bracket["up_to"] is None else to_usd(float(bracket["up_to"]), bracket["currency"], rates) * inflation_factor,
-                        }
-                        for bracket in constants.TAX_BRACKETS[person["tax_bracket"]]
+                        TaxBracket(
+                            up_to=None if bracket.up_to is None else to_usd(bracket.up_to, bracket.currency, rates) * inflation_factor,
+                            currency=bracket.currency,
+                            rate=bracket.rate,
+                        )
+                        for bracket in constants.TAX_BRACKETS[person.tax_bracket]
                     ]
                     taxes += progressive_tax(person_withdrawal, brackets)
                 withdrawal_with_tax = min(portfolio, withdrawal_need + taxes)
@@ -262,21 +207,22 @@ def project_retirement(config: dict[str, Any], group_by: str | None = None) -> p
     return frame
 
 
-def account_summary(config: dict[str, Any]) -> pd.DataFrame:
+def account_summary(config: Config) -> pd.DataFrame:
+    """Return a dataframe of current account holdings."""
     prepare_config(config)
-    rates = config["currencies"]
-    display_currency = config["display_currency"]
+    rates = config.currencies
+    display_currency = config.display_currency
     rows = []
-    for person in config["people"]:
-        for account in person["accounts"]:
+    for person in config.people:
+        for account in person.accounts:
             rows.append(
                 {
-                    "Person": person["name"],
-                    "Account": account["name"],
-                    "Balance": from_usd(to_usd(float(account["balance"]), account["currency"], rates), display_currency, rates),
-                    "Currency": account["currency"],
-                    "Return rate": account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN)),
-                    "Post-retirement return rate": account.get("return_rate_post_retirement", account.get("return_rate_pre_retirement", account.get("return_rate", constants.DEFAULT_EXPECTED_RETURN))),
+                    "Person": person.name,
+                    "Account": account.name,
+                    "Balance": from_usd(to_usd(account.balance, account.currency, rates), display_currency, rates),
+                    "Currency": account.currency,
+                    "Return rate": account.return_rate_pre_retirement,
+                    "Post-retirement return rate": account.return_rate_post_retirement,
                 }
             )
     return pd.DataFrame(rows)
@@ -290,7 +236,7 @@ def year_money_runs_out(projection: pd.DataFrame) -> int | None:
     return None
 
 
-def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
+def minimum_required_portfolio_size(config: Config) -> float:
     """
     Return the portfolio size at the earliest retirement year that is safe
     (i.e. the earliest year at which the overall portfolio projection does not
@@ -309,7 +255,7 @@ def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
     return safe_value
 
 
-def minimum_safe_retirement_year(config: dict[str, Any]) -> tuple[int | None, float]:
+def minimum_safe_retirement_year(config: Config) -> tuple[int | None, float]:
     """
     Return the earliest retirement year at which the overall portfolio
     projection does not run out of money before the plan's end year, along
@@ -322,14 +268,14 @@ def minimum_safe_retirement_year(config: dict[str, Any]) -> tuple[int | None, fl
     current_total = float(holdings["Balance"].sum()) if not holdings.empty else 0.0
     if contribution_allocation_errors(config):
         return None, current_total
-    start_year = int(config["assumptions"]["start_year"])
-    end_year = int(config["assumptions"]["end_year"])
+    start_year = config.assumptions.start_year
+    end_year = config.assumptions.end_year
     if end_year <= start_year:
         return None, current_total
 
     # Test immediate retirement (retirement_year = start_year)
-    immediate_config = deepcopy(config)
-    immediate_config["assumptions"]["retirement_year"] = start_year
+    immediate_config = config.clone()
+    immediate_config.assumptions.retirement_year = start_year
     try:
         immediate_projection = project_retirement(immediate_config)
     except (ValueError, KeyError):
@@ -339,8 +285,8 @@ def minimum_safe_retirement_year(config: dict[str, Any]) -> tuple[int | None, fl
 
     # Search from start_year + 1 to end_year for the earliest safe retirement year.
     for candidate in range(start_year + 1, end_year + 1):
-        test_config = deepcopy(config)
-        test_config["assumptions"]["retirement_year"] = candidate
+        test_config = config.clone()
+        test_config.assumptions.retirement_year = candidate
         try:
             projection = project_retirement(test_config)
         except (ValueError, KeyError):
