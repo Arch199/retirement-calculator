@@ -267,6 +267,14 @@ def main() -> None:
         metrics[1].metric("Projected ending portfolio", "—")
     min_required = calculator.minimum_required_portfolio_size(config)
     metrics[2].metric("Minimum required", money(min_required, display_currency))
+    safe_year, _ = calculator.minimum_safe_retirement_year(config)
+    if safe_year is None:
+        if overall_projection is not None and calculator.year_money_runs_out(overall_projection) is None:
+            metrics[3].metric("Minimum retirement year", "Now")
+        else:
+            metrics[3].metric("Minimum retirement year", "Never")
+    else:
+        metrics[3].metric("Minimum retirement year", str(safe_year))
 
     st.subheader("Portfolio projection")
     if allocation_errors:

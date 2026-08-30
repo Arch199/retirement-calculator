@@ -302,10 +302,29 @@ def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
     current_total = float(holdings["Balance"].sum()) if not holdings.empty else 0.0
     if contribution_allocation_errors(config):
         return current_total
+    safe_year, safe_value = minimum_safe_retirement_year(config)
+    if safe_year is None:
+        return current_total
+    return safe_value
+
+
+def minimum_safe_retirement_year(config: dict[str, Any]) -> tuple[int | None, float]:
+    """
+    Return the earliest retirement year at which the overall portfolio
+    projection does not run out of money before the plan's end year, along
+    with the portfolio size at that year. If the portfolio is already large
+    enough to survive retirement at the start year, return (None, current_total).
+    If no safe retirement year exists, return (None, current_total).
+    """
+    prepare_config(config)
+    holdings = account_summary(config)
+    current_total = float(holdings["Balance"].sum()) if not holdings.empty else 0.0
+    if contribution_allocation_errors(config):
+        return None, current_total
     start_year = int(config["assumptions"]["start_year"])
     end_year = int(config["assumptions"]["end_year"])
     if end_year <= start_year:
-        return current_total
+        return None, current_total
 
     # Test immediate retirement (retirement_year = start_year)
     immediate_config = deepcopy(config)
@@ -313,10 +332,9 @@ def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
     try:
         immediate_projection = project_retirement(immediate_config)
     except (ValueError, KeyError):
-        return current_total
+        return None, current_total
     if year_money_runs_out(immediate_projection) is None:
-        # Portfolio already large enough - return current portfolio size
-        return current_total
+        return None, current_total
 
     # Search from start_year + 1 to end_year for the earliest safe retirement year.
     for candidate in range(start_year + 1, end_year + 1):
@@ -325,12 +343,9 @@ def minimum_required_portfolio_size(config: dict[str, Any]) -> float:
         try:
             projection = project_retirement(test_config)
         except (ValueError, KeyError):
-            return current_total
+            return None, current_total
         if year_money_runs_out(projection) is None:
-            # Found the earliest safe retirement year. Return the portfolio at that year.
             target_row = projection[projection["Year"] == candidate]
-            if not target_row.empty:
-                return float(target_row.iloc[0]["Portfolio"])
-            return float(projection.iloc[0]["Portfolio"])
-    # No safe retirement year found - return current portfolio size.
-    return current_total
+            value = float(target_row.iloc[0]["Portfolio"]) if not target_row.empty else float(projection.iloc[0]["Portfolio"])
+            return candidate, value
+    return None, current_total
