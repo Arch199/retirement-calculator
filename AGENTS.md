@@ -45,6 +45,17 @@ Run the suite with:
 
 Use pytest tests for smoke checks. Do not replace them with ad hoc `python -c` assertions, notebook cells, or other manual checks. If a behavior is being validated, it belongs in a test file, not in a one-off terminal command.
 
+## Streamlit Session State Pitfalls
+
+`app.py` uses a flattened-dict session state pattern: every widget key (e.g. `retirement_year`, `base_income_0`, `balance_0_0`) maps to a primitive value in `st.session_state`, and `config_from_session_state()` rebuilds the frozen `Config` from those keys on every rerun. This pattern is fragile. Future agents MUST follow these rules or the app will crash on rerun with confusing errors.
+
+1. **Never pre-populate a widget key in `st.session_state` before declaring the widget with that key.** Streamlit will store its own value at that key when the widget renders, and any prior value you set (especially a `str`) is overwritten or mis-parsed on rerun. The exception is when you intentionally want to reset the widget, in which case you must `st.session_state.pop(key, None)` first.
+2. **For widgets that take a `value=` parameter (sliders, selectboxes, number inputs), do not pass `value=` if the key already exists in `st.session_state`.** Streamlit raises a `StreamlitAPIException` (or logs a warning) when both are set. Pattern: read the saved value with `st.session_state.get(key)`, fall back to a default only when the key is absent, and pass that as `value=`.
+3. **Always call `config_from_session_state(st.session_state)` at the top of `main()`, before any widget code that depends on it.** The first call may fail to find widget keys (first run), so the function must default missing keys to the constants in `constants.py` rather than raising.
+4. **Type-strict keys: numeric widget keys must be stored and read as `int` or `float`, never as `str`.** `sync_session_state_from_config()` writes `str(...)` for human-readable display, but the canonical value the calculator reads must be numeric. If you mix types, downstream `int()`/`float()` calls crash. **Always use `_read_float()` and `_read_int()` helpers** from `app.py` — they handle empty strings (from text_input widgets when user clears the field) by falling back to defaults.
+5. **When loading a JSON plan, clear all widget keys before re-seeding.** Use `widget_state_keys(config)` to enumerate keys, then `st.session_state.pop(key, None)` for each before calling `sync_session_state_from_config`. After clearing, call `st.rerun()` so widgets re-render with the new values.
+6. **Do not mutate frozen dataclass fields anywhere in `app.py`.** If you need to update a value, rebuild the entire `Config` with `dataclasses.replace()` (or use `config_from_session_state()` to derive it from the UI) and reassign the local variable. Direct assignment raises `FrozenInstanceError` on rerun.
+
 ## Editing Guidelines
 
 - Keep changes focused and preserve existing public helper names unless a change requires otherwise.

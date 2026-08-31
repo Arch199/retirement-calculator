@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 import pandas as pd
@@ -38,19 +39,38 @@ def progressive_tax(income: float, brackets: TaxSchedule) -> float:
     return tax
 
 
-# FIXME: The Config class itself should validate upon construction that these properties hold
 def prepare_config(config: Config) -> Config:
-    """Clamp year order and ensure all defaults are set. Mutates and returns the config."""
+    """
+    Ensure Config is valid: clamp year order and fix invalid tax brackets.
+    Uses functional updates (replace) to avoid mutating frozen dataclasses.
+    """
+    assumptions = config.assumptions
     # Clamp so the order start_year <= retirement_year <= end_year holds.
-    if config.assumptions.retirement_year < config.assumptions.start_year:
-        config.assumptions.retirement_year = config.assumptions.start_year
-    if config.assumptions.end_year < config.assumptions.retirement_year:
-        config.assumptions.end_year = config.assumptions.retirement_year
-    # Ensure default tax bracket
+    # Since Assumptions validates on construction, we rebuild if clamping is needed.
+    clamped = False
+    new_retirement = assumptions.retirement_year
+    new_end = assumptions.end_year
+    if assumptions.retirement_year < assumptions.start_year:
+        new_retirement = assumptions.start_year
+        clamped = True
+    if assumptions.end_year < new_retirement:
+        new_end = new_retirement
+        clamped = True
+    # Fix invalid tax brackets
+    new_people = []
+    needs_fix = False
     for person in config.people:
         if person.tax_bracket not in constants.TAX_BRACKETS:
-            person.tax_bracket = constants.DEFAULT_TAX_BRACKET
-    return config
+            new_people.append(replace(person, tax_bracket=constants.DEFAULT_TAX_BRACKET))
+            needs_fix = True
+        else:
+            new_people.append(person)
+    if not clamped and not needs_fix:
+        return config
+    if clamped:
+        new_assumptions = replace(assumptions, retirement_year=new_retirement, end_year=new_end)
+        return replace(config, assumptions=new_assumptions, people=new_people)
+    return replace(config, people=new_people)
 
 
 def person_contribution_allocation_error(person: Person) -> str | None:
@@ -274,8 +294,10 @@ def minimum_safe_retirement_year(config: Config) -> tuple[int | None, float]:
         return None, current_total
 
     # Test immediate retirement (retirement_year = start_year)
-    immediate_config = config.clone()
-    immediate_config.assumptions.retirement_year = start_year
+    immediate_config = replace(
+        config,
+        assumptions=replace(config.assumptions, retirement_year=start_year)
+    )
     try:
         immediate_projection = project_retirement(immediate_config)
     except (ValueError, KeyError):
@@ -285,8 +307,10 @@ def minimum_safe_retirement_year(config: Config) -> tuple[int | None, float]:
 
     # Search from start_year + 1 to end_year for the earliest safe retirement year.
     for candidate in range(start_year + 1, end_year + 1):
-        test_config = config.clone()
-        test_config.assumptions.retirement_year = candidate
+        test_config = replace(
+            config,
+            assumptions=replace(config.assumptions, retirement_year=candidate)
+        )
         try:
             projection = project_retirement(test_config)
         except (ValueError, KeyError):

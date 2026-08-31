@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import altair as alt
 import streamlit as st
 
 import constants
-from constants import Config, Account, Person
+from constants import Assumptions, Config, Account, Person
 import calculator
 
 TAX_BRACKETS = constants.TAX_BRACKETS
@@ -113,8 +114,8 @@ def widget_state_keys(config: Config) -> list[str]:
     return keys
 
 
-def sync_session_state_from_config(config: Config, state: Any | None = None) -> dict[str, Any]:
-    target = st.session_state if state is None else state
+def sync_session_state_from_config(config: Config, state: Any | None = None) -> Any:
+    target: Any = st.session_state if state is None else state
     widget_keys = widget_state_keys(config)
 
     assumptions = config.assumptions
@@ -151,6 +152,85 @@ def sync_session_state_from_config(config: Config, state: Any | None = None) -> 
     return target
 
 
+def _read_float(state: Any, key: str, default: float) -> float:
+    """Read a float from session_state, falling back to default for empty/invalid values."""
+    raw = state.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _read_int(state: Any, key: str, default: int) -> int:
+    """Read an int from session_state, falling back to default for empty/invalid values."""
+    raw = state.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def config_from_session_state(state: Any) -> Config:
+    """Rebuild Config from flattened session_state widget keys.
+
+    Empty or invalid string values (which text_input widgets can produce when the
+    user clears a field) fall back to the defaults from constants.py.
+    """
+    assumptions = Assumptions(
+        inflation_rate=_read_float(state, "inflation_rate", constants.DEFAULT_INFLATION_RATE),
+        start_year=_read_int(state, "start_year", constants.DEFAULT_START_YEAR),
+        retirement_year=_read_int(state, "retirement_year", constants.DEFAULT_RETIREMENT_YEAR),
+        end_year=_read_int(state, "end_year", constants.DEFAULT_END_YEAR),
+    )
+    currencies: dict[str, float] = {}
+    for currency in state.get("currencies", []):
+        currencies[currency] = _read_float(state, f"exchange_rate_{currency}", 1.0)
+    display_currency = str(state.get("display_currency", constants.DEFAULT_CURRENCY))
+    people: list[Person] = []
+    person_index = 0
+    while True:
+        name_key = f"person_name_{person_index}"
+        if name_key not in state:
+            break
+        accounts: list[Account] = []
+        account_index = 0
+        while True:
+            bal_key = f"balance_{person_index}_{account_index}"
+            if bal_key not in state:
+                break
+            accounts.append(Account(
+                name=str(state.get(f"account_name_{person_index}_{account_index}", "Account")),
+                balance=_read_float(state, bal_key, 0.0),
+                currency=str(state.get(f"account_currency_{person_index}_{account_index}", "USD")),
+                return_rate_pre_retirement=_read_float(state, f"return_rate_pre_retirement_{person_index}_{account_index}", 0.0),
+                return_rate_post_retirement=_read_float(state, f"return_rate_post_retirement_{person_index}_{account_index}", 0.0),
+                contribution_percent=_read_float(state, f"contribution_percent_{person_index}_{account_index}", 1.0),
+            ))
+            account_index += 1
+        people.append(Person(
+            name=str(state.get(name_key, f"Person {person_index + 1}")),
+            base_income=_read_float(state, f"base_income_{person_index}", 0.0),
+            base_income_currency=str(state.get(f"base_income_currency_{person_index}", "USD")),
+            annual_expense_pre_retirement=_read_float(state, f"annual_expense_{person_index}", 0.0),
+            annual_expense_post_retirement=_read_float(state, f"annual_expense_post_retirement_{person_index}", 0.0),
+            annual_expense_currency=str(state.get(f"annual_expense_currency_{person_index}", "USD")),
+            income_growth=_read_float(state, f"income_growth_{person_index}", 0.0),
+            tax_bracket=str(state.get(f"tax_bracket_{person_index}", constants.DEFAULT_TAX_BRACKET)),
+            accounts=accounts,
+        ))
+        person_index += 1
+    return Config(
+        assumptions=assumptions,
+        display_currency=display_currency,
+        currencies=currencies,
+        people=people,
+    )
+
+
 def numeric_input(container: Any, label: str, value: float, *, min_value: float | None = None, max_value: float | None = None, step: float = 1.0, key: str | None = None, help_text: str | None = None) -> float:
     if key is None:
         raw_value = container.text_input(label, value=str(value), help=help_text)
@@ -170,45 +250,53 @@ def numeric_input(container: Any, label: str, value: float, *, min_value: float 
 def render_person_editor(person_index: int, person: Person, config: Config) -> None:
     currencies = currency_options(config)
     with st.expander(f"{person.name} · {len(person.accounts)} account(s)", expanded=person_index == 0):
-        person.name = st.text_input("Person name", key=f"person_name_{person_index}", help="Display name for this person in the plan.")
+        st.text_input("Person name", key=f"person_name_{person_index}", help="Display name for this person in the plan.")
 
         income_columns = st.columns([1.3, 0.8, 1.2])
-        person.base_income = numeric_input(income_columns[0], "Base income", person.base_income, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}", help_text="Annual pre-tax income in the selected currency before any growth adjustments.")
-        person.base_income_currency = income_columns[1].selectbox("Income currency", currencies, key=f"base_income_currency_{person_index}", help="Currency used for the person's annual income.")
-        person.income_growth = numeric_input(income_columns[2], "Income growth", person.income_growth, min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}", help_text="Annual percentage growth applied to income before retirement.")
+        numeric_input(income_columns[0], "Base income", person.base_income, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"base_income_{person_index}", help_text="Annual pre-tax income in the selected currency before any growth adjustments.")
+        income_columns[1].selectbox("Income currency", currencies, key=f"base_income_currency_{person_index}", help="Currency used for the person's annual income.")
+        numeric_input(income_columns[2], "Income growth", person.income_growth, min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"income_growth_{person_index}", help_text="Annual percentage growth applied to income before retirement.")
 
         expense_columns = st.columns([1.2, 1.2, 0.8])
-        person.annual_expense_pre_retirement = numeric_input(expense_columns[0], "Pre-ret. expense", person.annual_expense_pre_retirement, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}", help_text="Annual spending before retirement in the selected currency.")
-        person.annual_expense_post_retirement = numeric_input(expense_columns[1], "Post-ret. expense", person.annual_expense_post_retirement, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_post_retirement_{person_index}", help_text="Annual spending after retirement in the selected currency.")
-        person.annual_expense_currency = expense_columns[2].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}", help="Currency used for both pre- and post-retirement annual expense amounts.")
+        numeric_input(expense_columns[0], "Pre-ret. expense", person.annual_expense_pre_retirement, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_{person_index}", help_text="Annual spending before retirement in the selected currency.")
+        numeric_input(expense_columns[1], "Post-ret. expense", person.annual_expense_post_retirement, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"annual_expense_post_retirement_{person_index}", help_text="Annual spending after retirement in the selected currency.")
+        expense_columns[2].selectbox("Expense cur.", currencies, key=f"annual_expense_currency_{person_index}", help="Currency used for both pre- and post-retirement annual expense amounts.")
 
-        person.tax_bracket = st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}", help="Tax bracket preset used for the person's tax calculation.")
+        st.selectbox("Income tax brackets", list(constants.TAX_BRACKETS), key=f"tax_bracket_{person_index}", help="Tax bracket preset used for the person's tax calculation.")
         st.caption("Tax brackets are maintained in code and selected per person.")
 
         st.markdown("**Accounts**")
         for account_index, account in enumerate(person.accounts):
             columns = st.columns([1.3, 1.1, 0.9, 0.9, 1.1, 1.1, 0.35])
-            account.name = columns[0].text_input("Account", key=f"account_name_{person_index}_{account_index}", help="Friendly name for this account.")
-            account.balance = numeric_input(columns[1], "Balance", account.balance, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}", help_text="Current balance in the selected currency.")
-            account.contribution_percent = numeric_input(columns[2], "Cont.", account.contribution_percent, min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"contribution_percent_{person_index}_{account_index}", help_text="Share of annual new contributions as a decimal, for example 0.25. Each person's accounts must sum to 1.")
-            account.currency = columns[3].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}", help="Currency used for this account's balance.")
-            account.return_rate_pre_retirement = numeric_input(columns[4], "Pre-ret.", account.return_rate_pre_retirement, min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}", help_text="Nominal annual return while the person is still working.")
-            account.return_rate_post_retirement = numeric_input(columns[5], "Post-ret.", account.return_rate_post_retirement, min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}", help_text="Nominal annual return after retirement begins.")
+            st.text_input("Account", key=f"account_name_{person_index}_{account_index}", help="Friendly name for this account.")
+            numeric_input(columns[1], "Balance", account.balance, min_value=float(constants.UI_MIN_MONEY), step=constants.UI_MONEY_STEP, key=f"balance_{person_index}_{account_index}", help_text="Current balance in the selected currency.")
+            numeric_input(columns[2], "Cont.", account.contribution_percent, min_value=float(constants.UI_MIN_PERCENT), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key=f"contribution_percent_{person_index}_{account_index}", help_text="Share of annual new contributions as a decimal, for example 0.25. Each person's accounts must sum to 1.")
+            columns[3].selectbox("Currency", currencies, key=f"account_currency_{person_index}_{account_index}", help="Currency used for this account's balance.")
+            numeric_input(columns[4], "Pre-ret.", account.return_rate_pre_retirement, min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_pre_retirement_{person_index}_{account_index}", help_text="Nominal annual return while the person is still working.")
+            numeric_input(columns[5], "Post-ret.", account.return_rate_post_retirement, min_value=float(constants.UI_MIN_RATE), max_value=float(constants.UI_MAX_RATE), step=constants.UI_PERCENT_STEP, key=f"return_rate_post_retirement_{person_index}_{account_index}", help_text="Nominal annual return after retirement begins.")
             if columns[6].button("×", key=f"remove_account_{person_index}_{account_index}", help="Remove this account from the plan."):
-                person.accounts.pop(account_index)
+                st.session_state[f"remove_account_{person_index}_{account_index}"] = True
                 st.rerun()
+
+        # Check if any account remove button was pressed
+        for account_index in range(len(person.accounts)):
+            if st.session_state.get(f"remove_account_{person_index}_{account_index}", False):
+                st.session_state[f"remove_account_{person_index}_{account_index}"] = False
+                # Mark account for removal
+                st.session_state[f"_remove_account_{person_index}"] = account_index
+                break
+
         error = calculator.person_contribution_allocation_error(person)
         if error:
             st.error(error)
         if st.button("Add account", key=f"add_account_{person_index}", help="Create another account for this person."):
-            person.accounts.append(Account(
-                name="New account",
-                balance=constants.UI_MIN_MONEY,
-                currency=currencies[0],
-                return_rate_pre_retirement=constants.DEFAULT_EXPECTED_RETURN,
-                return_rate_post_retirement=constants.DEFAULT_EXPECTED_RETURN,
-                contribution_percent=constants.DEFAULT_CONTRIBUTION_PERCENT,
-            ))
+            next_index = len(person.accounts)
+            st.session_state[f"balance_{person_index}_{next_index}"] = constants.UI_MIN_MONEY
+            st.session_state[f"account_name_{person_index}_{next_index}"] = "New account"
+            st.session_state[f"account_currency_{person_index}_{next_index}"] = currencies[0]
+            st.session_state[f"return_rate_pre_retirement_{person_index}_{next_index}"] = constants.DEFAULT_EXPECTED_RETURN
+            st.session_state[f"return_rate_post_retirement_{person_index}_{next_index}"] = constants.DEFAULT_EXPECTED_RETURN
+            st.session_state[f"contribution_percent_{person_index}_{next_index}"] = constants.DEFAULT_CONTRIBUTION_PERCENT
             st.rerun()
 
 
@@ -216,69 +304,95 @@ def main() -> None:
     st.set_page_config(page_title="Retirement Calculator", page_icon="📈", layout="wide")
     st.title("Retirement Calculator")
     st.caption("A configurable long-range view of income, taxes, and portfolio durability.")
+    
+    # Initialize session state with default Config if not present.
+    # Do NOT call sync_session_state_from_config here — widget defaults are handled
+    # by each widget's value= parameter, and we avoid duplicate session_state entries.
     if "config" not in st.session_state:
-        st.session_state.config = constants.default_config()
-    config = calculator.prepare_config(Config.coerce(st.session_state.config))
-    sync_session_state_from_config(config, st.session_state)
-    assumptions = config.assumptions
+        default_cfg = Config.default()
+        st.session_state.config = default_cfg.to_json()
+        st.session_state.currencies = list(default_cfg.currencies.keys())
+    
+    # Rebuild Config from session_state (which has been updated by widgets)
+    config = config_from_session_state(st.session_state)
+    config = calculator.prepare_config(config)
     currencies = currency_options(config)
 
     with st.sidebar:
         st.header("Plan assumptions")
-        assumptions.inflation_rate = numeric_input(st.sidebar, "Inflation rate", assumptions.inflation_rate, min_value=float(constants.UI_MIN_INFLATION), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key="inflation_rate")
-        assumptions.start_year = int(numeric_input(st.sidebar, "Start year", float(assumptions.start_year), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="start_year"))
-        assumptions.end_year = int(numeric_input(st.sidebar, "End year", float(assumptions.end_year), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="end_year"))
-        # Ensure the saved retirement year sits inside the current range so the slider does not error.
-        saved_retirement_year = int(assumptions.retirement_year)
-        slider_min = int(assumptions.start_year)
-        slider_max = int(assumptions.end_year)
-        if saved_retirement_year < slider_min:
-            saved_retirement_year = slider_min
-        elif saved_retirement_year > slider_max:
-            saved_retirement_year = slider_max
-        assumptions.retirement_year = int(st.sidebar.slider(
+        numeric_input(st.sidebar, "Inflation rate", config.assumptions.inflation_rate, min_value=float(constants.UI_MIN_INFLATION), max_value=float(constants.UI_MAX_PERCENT), step=constants.UI_PERCENT_STEP, key="inflation_rate")
+        numeric_input(st.sidebar, "Start year", float(config.assumptions.start_year), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="start_year")
+        numeric_input(st.sidebar, "End year", float(config.assumptions.end_year), min_value=float(constants.UI_MIN_YEAR), max_value=float(constants.UI_MAX_YEAR), step=1.0, key="end_year")
+        # Retirement year slider: key binds to session_state. Use _read_int to
+        # safely read the value (it handles empty strings and tuples that Streamlit
+        # can store when the slider is updated). Clamp the value if it drifts
+        # outside the current year range; never pre-populate the key.
+        slider_min = int(config.assumptions.start_year)
+        slider_max = int(config.assumptions.end_year)
+        saved_int = _read_int(st.session_state, "retirement_year", int(config.assumptions.retirement_year))
+        clamped = max(slider_min, min(saved_int, slider_max))
+        if clamped != saved_int:
+            st.session_state["retirement_year"] = clamped
+        st.sidebar.slider(
             "Retirement year",
             min_value=slider_min,
             max_value=slider_max,
-            value=saved_retirement_year,
             step=1,
             key="retirement_year",
             help="Year at which the plan transitions from accumulation to retirement.",
-        ))
-        config.display_currency = st.selectbox("Display currency", currencies, index=currencies.index(config.display_currency))
+        )
+        st.selectbox("Display currency", currencies, index=currencies.index(config.display_currency), key="display_currency")
         with st.expander("Exchange rates (1 unit in currency = USD)"):
             for currency in currencies:
-                config.currencies[currency] = numeric_input(st, currency, float(config.currencies.get(currency, 1.0)), min_value=float(constants.UI_MIN_EXCHANGE_RATE), step=constants.UI_EXCHANGE_RATE_STEP, key=f"exchange_rate_{currency}")
+                numeric_input(st, currency, float(config.currencies.get(currency, 1.0)), min_value=float(constants.UI_MIN_EXCHANGE_RATE), step=constants.UI_EXCHANGE_RATE_STEP, key=f"exchange_rate_{currency}")
         st.divider()
         st.header("Plan files")
         uploaded = st.file_uploader("Load JSON plan", type="json")
         if uploaded is not None and st.button("Load uploaded plan"):
             loaded_config = calculator.prepare_config(Config.from_json(uploaded.read().decode("utf-8")))
-            for key in widget_state_keys(loaded_config):
-                st.session_state.pop(key, None)
-            st.session_state.config = loaded_config
+            # Clear all widget state keys and reinitialize
+            for key in list(st.session_state.keys()):
+                if str(key).startswith(("inflation_rate", "start_year", "end_year", "retirement_year", "display_currency", "exchange_rate_",
+                                  "person_name_", "base_income_", "base_income_currency_", "income_growth_", "annual_expense",
+                                  "tax_bracket_", "account_name_", "balance_", "contribution_percent_", "account_currency_",
+                                  "return_rate_pre_retirement_", "return_rate_post_retirement_", "add_account_", "remove_account_")):
+                    st.session_state.pop(key, None)
+            sync_session_state_from_config(loaded_config, st.session_state)
+            st.session_state.config = loaded_config.to_json()
+            st.session_state.currencies = list(loaded_config.currencies.keys())
             st.rerun()
         st.download_button("Save plan as JSON", data=config.to_json(), file_name="retirement-plan.json", mime="application/json")
 
     st.subheader("People and accounts")
     for person_index, person in enumerate(config.people):
         render_person_editor(person_index, person, config)
+    
+    # Rebuild config from session_state after rendering editors
+    config = config_from_session_state(st.session_state)
+    config = calculator.prepare_config(config)
+    
     columns = st.columns([1, 1, 4])
     if columns[0].button("Add person"):
-        config.people.append(Person(
-            name=f"Person {len(config.people) + 1}",
-            base_income=constants.DEFAULT_BASE_INCOME,
-            base_income_currency=constants.DEFAULT_CURRENCY,
-            annual_expense_pre_retirement=constants.DEFAULT_ANNUAL_EXPENSE,
-            annual_expense_post_retirement=constants.DEFAULT_ANNUAL_EXPENSE,
-            annual_expense_currency=constants.DEFAULT_CURRENCY,
-            income_growth=constants.DEFAULT_INCOME_GROWTH,
-            tax_bracket=constants.DEFAULT_TAX_BRACKET,
-            accounts=[],
-        ))
+        next_index = len(config.people)
+        st.session_state[f"person_name_{next_index}"] = f"Person {next_index + 1}"
+        st.session_state[f"base_income_{next_index}"] = str(constants.DEFAULT_BASE_INCOME)
+        st.session_state[f"base_income_currency_{next_index}"] = constants.DEFAULT_CURRENCY
+        st.session_state[f"annual_expense_{next_index}"] = str(constants.DEFAULT_ANNUAL_EXPENSE)
+        st.session_state[f"annual_expense_post_retirement_{next_index}"] = str(constants.DEFAULT_ANNUAL_EXPENSE)
+        st.session_state[f"annual_expense_currency_{next_index}"] = constants.DEFAULT_CURRENCY
+        st.session_state[f"income_growth_{next_index}"] = str(constants.DEFAULT_INCOME_GROWTH)
+        st.session_state[f"tax_bracket_{next_index}"] = constants.DEFAULT_TAX_BRACKET
+        st.session_state.currencies = list(config.currencies.keys())
         st.rerun()
     if len(config.people) > 1 and columns[1].button("Remove last person"):
-        config.people.pop()
+        last_index = len(config.people) - 1
+        # Clear all keys for the last person
+        for key in list(st.session_state.keys()):
+            if str(key).startswith(f"person_name_{last_index}") or str(key).startswith(f"base_income_{last_index}") or \
+               str(key).startswith(f"base_income_currency_{last_index}") or str(key).startswith(f"income_growth_{last_index}") or \
+               str(key).startswith(f"annual_expense{last_index}") or str(key).startswith(f"tax_bracket_{last_index}") or \
+               (f"_{last_index}_" in str(key) and ("account_" in str(key) or "balance_" in str(key) or "contribution_" in str(key) or "return_rate_" in str(key))):
+                st.session_state.pop(key, None)
         st.rerun()
 
     allocation_errors = calculator.contribution_allocation_errors(config)

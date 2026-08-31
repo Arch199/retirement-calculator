@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import json
 from types import MappingProxyType
 from dataclasses import dataclass, field
@@ -20,13 +19,10 @@ __all__ = [
     "Person",
     "Assumptions",
     "Config",
-    "default_config",
-    "Config",
 ]
 
 
-# FIXME: This and other dataclasses should all be frozen. We can use replace to "mutate" them.
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class TaxBracket:
     """Represents a single marginal tax bracket with an upper bound, currency, and rate."""
     up_to: float | None  # None represents infinity (no upper bound)
@@ -90,7 +86,7 @@ UI_MAX_YEAR = 2200
 UI_MIN_EXCHANGE_RATE = 0.000001
 UI_EXCHANGE_RATE_STEP = 0.01
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Account:
     """A single investment account owned by a person."""
     name: str
@@ -123,7 +119,7 @@ class Account:
         )
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Person:
     """A person in the retirement plan with their own income, expenses, and accounts."""
     name: str
@@ -163,14 +159,21 @@ class Person:
             accounts=[Account.from_dict(account) for account in data.get("accounts", [])],
         )
 
-
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Assumptions:
     """Global assumptions that apply to the whole plan."""
     inflation_rate: float
     start_year: int
     retirement_year: int
     end_year: int
+
+    def __post_init__(self) -> None:
+        """Validate that start_year <= retirement_year <= end_year holds."""
+        if not (self.start_year <= self.retirement_year <= self.end_year):
+            raise ValueError(
+                f"Year order must satisfy start_year <= retirement_year <= end_year, "
+                f"got start_year={self.start_year}, retirement_year={self.retirement_year}, end_year={self.end_year}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -190,7 +193,7 @@ class Assumptions:
         )
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Config:
     """A complete retirement plan configuration."""
     assumptions: Assumptions
@@ -229,10 +232,6 @@ class Config:
             return value
         return cls.from_dict(value)  # type: ignore[arg-type]
 
-    def clone(self) -> Config:
-        """Create a deep copy of this Config for safe mutation."""
-        return copy.deepcopy(self)
-
     @classmethod
     def default(cls) -> Config:
         """Create a default Config with sensible values."""
@@ -269,8 +268,3 @@ class Config:
             ],
         )
 
-
-# FIXME: Inline into all callsites as Config.default()
-def default_config() -> Config:
-    """Create a default Config object."""
-    return Config.default()
