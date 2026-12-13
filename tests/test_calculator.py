@@ -1,603 +1,822 @@
-import pandas as pd
+from __future__ import annotations
+
+from dataclasses import replace
+
 import pytest
 
-from constants import *
-from calculator import *
-from app import *
+import calculator
+import models
+
+
+def _make_plan(
+    *,
+    start_year: int = 2026,
+    retirement_year: int = 2030,
+    end_year: int = 2035,
+    inflation_rate: float = 0.0,
+    display_currency: str = "USD",
+    display_units: models.DisplayUnits = models.DisplayUnits.REAL,
+    currencies: dict[str, float] | None = None,
+    people: tuple[models.Person, ...] | None = None,
+) -> models.RetirementPlan:
+    if currencies is None:
+        currencies = {"USD": 1.0, "HKD": 0.128, "AUD": 0.66}
+    if people is None:
+        people = (
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=100_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                        contribution_percent=1.0,
+                    ),
+                ),
+            ),
+        )
+    return models.RetirementPlan(
+        assumptions=models.Assumptions(
+            inflation_rate=inflation_rate,
+            start_year=start_year,
+            retirement_year=retirement_year,
+            end_year=end_year,
+        ),
+        display_currency=display_currency,
+        display_units=display_units,
+        currencies=currencies,
+        people=people,
+    )
+
+
+def test_start_year_is_simulated_including_immediate_retirement() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2028,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=12_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=100_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    df = res.to_dataframe(models.DisplayUnits.NOMINAL)
+
+    assert list(df["Year"]) == [2026, 2027, 2028]
+    assert list(df["Phase"]) == ["Retirement", "Retirement", "Retirement"]
+    assert df.iloc[0]["Gross withdrawal"] == pytest.approx(12_000.0)
+    assert df.iloc[0]["Portfolio"] == pytest.approx(88_000.0)
+    assert df.iloc[-1]["Portfolio"] == pytest.approx(64_000.0)
+
+
+def test_accumulation_contributions_arrive_at_end_of_year() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2030,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=1_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,  # 0 tax under allowance
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000.0,
+                        cost_basis=1_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.10,
+                        return_rate_post_retirement=0.10,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    df = res.to_dataframe(models.DisplayUnits.NOMINAL)
+
+    # Year 2026: 1000 * 1.10 + 1000 = 2100 (NOT 2200)
+    assert df.iloc[0]["Portfolio"] == pytest.approx(2_100.0)
+    # Year 2027: 2100 * 1.10 + 1000 = 3310
+    assert df.iloc[1]["Portfolio"] == pytest.approx(3_310.0)
+
+
+def test_monthly_retirement_withdrawals_and_geometric_returns() -> None:
+    # Check zero-withdrawal geometric compounding over 12 months matches annual rate
+    plan_zero = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2026,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000.0,
+                        cost_basis=1_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.12,
+                        return_rate_post_retirement=0.12,
+                    ),
+                ),
+            ),
+        ),
+    )
+    res_zero = calculator.project_retirement(plan_zero)
+    assert res_zero.yearly_results[0].portfolio == pytest.approx(1_120.0)
+
+    # Check start-of-month withdrawal recurrence with 12% nominal annual return
+    plan_wd = replace(
+        plan_zero,
+        people=(
+            replace(plan_zero.people[0], annual_expense_post_retirement=120.0),
+        ),
+    )
+    res_wd = calculator.project_retirement(plan_wd)
+    r_m = (1.12 ** (1.0 / 12.0)) - 1.0
+    expected = 1_000.0
+    for _ in range(12):
+        expected = (expected - 10.0) * (1.0 + r_m)
+    assert res_wd.yearly_results[0].portfolio == pytest.approx(expected)
+
+
+def test_cost_basis_tracking_and_us_ltcg_gross_up_vs_hk_zero_cgt() -> None:
+    # Account has 200,000 balance and 100,000 cost basis -> 50% gain ratio
+    # US Single retiree spends 80,000/yr:
+    # In first year, 50% of gross withdrawal W is capital gain G = 0.5*W.
+    # Tax = 0 if G <= 65,550 -> W = 80,000 has G = 40,000 -> 0 tax.
+    # If retiree spends 200,000/yr: G > 65,550, 15% LTCG bracket applies above 65,550 gain!
+    # Check exact gross-up: G = 0.5*W, Tax = 0.15 * (0.5*W - 65,550), W - Tax = 200,000
+    # 0.925 * W + 9,832.50 = 200,000 -> W = 190,167.50 / 0.925 = 205,586.486486...
+    us_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2026,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=200_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=400_000.0,
+                        cost_basis=200_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    us_res = calculator.project_retirement(us_plan)
+    yr = us_res.yearly_results[0]
+    expected_w = (200_000.0 - 0.15 * 65_550.0) / (1.0 - 0.5 * 0.15)
+    assert yr.gross_withdrawal == pytest.approx(expected_w, rel=1e-7)
+    assert yr.capital_gains_tax == pytest.approx(expected_w - 200_000.0, rel=1e-7)
+    assert yr.income_tax == 0.0
+    assert yr.portfolio == pytest.approx(400_000.0 - expected_w, rel=1e-7)
+
+    # Same setup under Hong Kong: 0% capital gains tax -> gross == 200,000
+    hk_plan = replace(
+        us_plan,
+        people=(replace(us_plan.people[0], tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26),),
+    )
+    hk_res = calculator.project_retirement(hk_plan)
+    assert hk_res.yearly_results[0].capital_gains_tax == 0.0
+    assert hk_res.yearly_results[0].gross_withdrawal == pytest.approx(200_000.0)
+
+
+def test_unrealized_loss_produces_zero_capital_gains_tax() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2026,
+        people=(
+            models.Person(
+                id="p1",
+                name="Loss",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=200_000.0,
+                        cost_basis=300_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    assert res.yearly_results[0].capital_gains_tax == 0.0
+    assert res.yearly_results[0].gross_withdrawal == pytest.approx(100_000.0)
+
+
+def test_pre_retirement_deficit_draws_from_portfolio_and_tracks_shortfall() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2030,
+        people=(
+            models.Person(
+                id="p1",
+                name="Sabbatical",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=60_000.0,
+                annual_expense_post_retirement=60_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=100_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    # 2026: draws 60k -> balance 40k, shortfall 0
+    assert res.yearly_results[0].gross_withdrawal == pytest.approx(60_000.0)
+    assert res.yearly_results[0].portfolio == pytest.approx(40_000.0)
+    assert res.yearly_results[0].shortfall == 0.0
+    # 2027: needs 60k, only 40k available -> draws 40k, shortfall 20k -> runs out 2027
+    assert res.yearly_results[1].gross_withdrawal == pytest.approx(40_000.0)
+    assert res.yearly_results[1].portfolio == 0.0
+    assert res.yearly_results[1].shortfall == pytest.approx(20_000.0)
+    assert res.year_money_runs_out == 2027
+
+
+def test_household_pre_retirement_pooling_and_post_retirement_spillover() -> None:
+    # Pre-retirement: P1 surplus +50k covers P2 deficit -10k -> net +40k contributed to P1
+    # Retirement: P1 (US) has 60k, P2 (HK) has 300k; P1 spends 120k/yr (needs 10k/mo)
+    # P1 exhausts own 60k in 6 months (no US tax since 0 gain), then spills over to P2's HK account.
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2027,
+        end_year=2027,
+        people=(
+            models.Person(
+                id="p1",
+                name="Earner",
+                base_income=50_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=120_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Earner Account",
+                        balance=20_000.0,
+                        cost_basis=20_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="Spouse",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=10_000.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="Spouse Account",
+                        balance=300_000.0,
+                        cost_basis=300_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    # 2026 (Accumulation): P1 +50k (0 tax under HK allowance via USD->HKD rate ~390k HKD -> wait!
+    # 50k USD = 390,625 HKD > 132,000 allowance! Let's check: use US regime for exact or check income_tax!)
+    yr0 = res.yearly_results[0]
+    assert yr0.gross_withdrawal == 0.0
+    assert yr0.contributions == pytest.approx(50_000.0 - yr0.income_tax - 10_000.0)
+    # 2027 (Retirement): P1 had 20k + yr0.contributions < 120k, so P1 empties and spills over to P2
+    yr1 = res.yearly_results[1]
+    assert yr1.balances_by_person["Earner"] == 0.0
+    assert yr1.balances_by_person["Spouse"] < 300_000.0
+    assert yr1.shortfall == 0.0
+    assert res.year_money_runs_out is None
+
+
+def test_starting_at_zero_and_die_with_zero_are_not_flagged_as_running_out() -> None:
+    zero_start = _make_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2029,
+        people=(
+            models.Person(
+                id="p1",
+                name="Starter",
+                base_income=10_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=5_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,  # under $16,100 std deduction -> 0 tax
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=0.0,
+                        cost_basis=0.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    res_zero = calculator.project_retirement(zero_start)
+    assert res_zero.year_money_runs_out is None
+    assert res_zero.yearly_results[0].portfolio == pytest.approx(10_000.0)
+
+    die_with_zero = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2035,  # 10 years
+        people=(
+            models.Person(
+                id="p1",
+                name="Exact",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000.0,
+                        cost_basis=1_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    res_exact = calculator.project_retirement(die_with_zero)
+    assert res_exact.year_money_runs_out is None
+    assert res_exact.yearly_results[-1].portfolio == pytest.approx(0.0, abs=1e-9)
+
+
+def test_duplicate_names_and_zero_account_person_do_not_corrupt_results() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2030,
+        people=(
+            models.Person(
+                id="p1",
+                name="Alex",
+                base_income=10_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000.0,
+                        cost_basis=1_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="Alex",  # duplicate person name, zero accounts!
+                base_income=10_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    # Only p1 has an account; p2's surplus cannot create phantom contributions
+    assert res.yearly_results[0].contributions == pytest.approx(10_000.0)
+    assert res.yearly_results[0].portfolio == pytest.approx(11_000.0)
+
+    df_by_person = res.to_dataframe(models.DisplayUnits.NOMINAL, group_by="Person")
+    assert df_by_person["Group"].nunique() == 2
+
+
+def test_real_vs_nominal_display_deflation_is_exact() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2030,
+        inflation_rate=0.05,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=10_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=5_000.0,
+                annual_expense_post_retirement=10_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.05,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Zero Real Growth",
+                        balance=100_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.05,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+    )
+    # Also test pure 0-cashflow constant real balance
+    pure_plan = replace(
+        plan,
+        people=(
+            replace(
+                plan.people[0],
+                base_income=0.0,
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+            ),
+        ),
+    )
+    pure_res = calculator.project_retirement(pure_plan)
+    real_df = pure_res.to_dataframe(models.DisplayUnits.REAL)
+    nom_df = pure_res.to_dataframe(models.DisplayUnits.NOMINAL)
+
+    for idx, val in enumerate(real_df["Portfolio"]):
+        assert val == pytest.approx(100_000.0)
+        assert nom_df.iloc[idx]["Portfolio"] == pytest.approx(100_000.0 * (1.05 ** (idx + 1)))
+
+    # Real expenses match constant 5000 pre-ret and 10000 post-ret
+    res = calculator.project_retirement(plan)
+    df_real = res.to_dataframe(models.DisplayUnits.REAL)
+    df_nom = res.to_dataframe(models.DisplayUnits.NOMINAL)
+    assert df_real.iloc[0]["Expenses"] == pytest.approx(5_000.0)
+    assert df_real.iloc[1]["Expenses"] == pytest.approx(5_000.0)
+    assert df_real.iloc[2]["Expenses"] == pytest.approx(10_000.0)
+    assert df_nom.iloc[2]["Expenses"] == pytest.approx(10_000.0 * (1.05 ** 2))
+
+
+def test_minimum_required_portfolio_at_retirement_is_independent_of_overfunding_or_underfunding() -> None:
+    underfunded = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2035,  # 10 years
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=100.0,
+                        cost_basis=100.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    overfunded = replace(
+        underfunded,
+        people=(
+            replace(
+                underfunded.people[0],
+                accounts=(replace(underfunded.people[0].accounts[0], balance=50_000_000.0, cost_basis=50_000_000.0),),
+            ),
+        ),
+    )
+
+    req_under = calculator.minimum_required_portfolio_at_retirement(underfunded)
+    req_over = calculator.minimum_required_portfolio_at_retirement(overfunded)
+
+    assert req_under == pytest.approx(1_000_000.0, rel=1e-6)
+    assert req_over == pytest.approx(1_000_000.0, rel=1e-6)
+
+
+def test_minimum_required_portfolio_real_vs_nominal_and_us_ltcg() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2036,
+        end_year=2045,  # 10 years
+        inflation_rate=0.03,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=200_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=5_000_000.0,
+                        cost_basis=2_500_000.0,  # 50% gain
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    req_real = calculator.minimum_required_portfolio_at_retirement(plan, models.DisplayUnits.REAL)
+    req_nom = calculator.minimum_required_portfolio_at_retirement(plan, models.DisplayUnits.NOMINAL)
+
+    assert req_real is not None and req_nom is not None
+    assert req_nom == pytest.approx(req_real * (1.03 ** 10), rel=1e-6)
+    # Needs > 2M real because of 15% LTCG tax + 3% inflation with 0% nominal return
+    assert req_real > 2_000_000.0
+
+
+def test_minimum_safe_retirement_year_works_from_zero_balance() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2035,
+        people=(
+            models.Person(
+                id="p1",
+                name="Saver",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=0.0,
+                        cost_basis=0.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    safe_year = calculator.minimum_safe_retirement_year(plan)
+    assert safe_year is not None
+    assert 2027 <= safe_year <= 2035
+
+    # Confirm safe_year survives while safe_year - 1 runs out
+    assert calculator.project_retirement(
+        replace(plan, assumptions=replace(plan.assumptions, retirement_year=safe_year))
+    ).year_money_runs_out is None
+    assert calculator.project_retirement(
+        replace(plan, assumptions=replace(plan.assumptions, retirement_year=safe_year - 1))
+    ).year_money_runs_out is not None
+
+
+def test_account_summary_separates_native_and_display_currencies() -> None:
+    plan = _make_plan(
+        display_currency="HKD",
+        currencies={"USD": 1.0, "HKD": 0.125, "AUD": 0.66},
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="HKD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="HKD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=10_000.0,
+                        cost_basis=6_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    summary = calculator.account_summary(plan)
+    assert len(summary) == 1
+    row = summary[0]
+    assert row.native_balance == 10_000.0
+    assert row.native_cost_basis == 6_000.0
+    assert row.currency == "USD"
+    assert row.balance_display == pytest.approx(80_000.0)  # 10,000 USD / 0.125
+    assert row.unrealized_gain_display == pytest.approx(32_000.0)  # 4,000 USD / 0.125
+
+
+def test_mixed_currency_projection_converts_to_display_currency() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2027,
+        end_year=2027,
+        display_currency="EUR",
+        currencies={"USD": 1.0, "HKD": 0.125, "EUR": 2.0},
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="USD",
+                        balance=50.0,
+                        cost_basis=50.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                        contribution_percent=0.5,
+                    ),
+                    models.Account(
+                        id="a2",
+                        name="EUR",
+                        balance=25.0,
+                        cost_basis=25.0,
+                        currency="EUR",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                        contribution_percent=0.5,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.project_retirement(plan)
+    # 50 USD + 25*2=50 USD = 100 USD -> 50 EUR
+    assert res.yearly_results[0].portfolio == pytest.approx(50.0)
+
+
+def test_minimum_required_portfolio_zero_expenses_and_zero_accounts() -> None:
+    zero_exp = _make_plan()
+    assert calculator.minimum_required_portfolio_at_retirement(zero_exp) == 0.0
+
+    no_accounts = _make_plan(
+        people=(
+            models.Person(
+                id="p1",
+                name="NoAccounts",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=10_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(),
+            ),
+        ),
+    )
+    assert calculator.minimum_required_portfolio_at_retirement(no_accounts) is None
 
-
-def test_format_portfolio_tooltip_uses_thousands_separators() -> None:
-    assert format_portfolio_tooltip(1234567.89, "USD") == "USD 1,234,568"
-    assert format_portfolio_tooltip(5000.0, "HKD") == "HKD 5,000"
-
-
-def test_build_portfolio_chart_uses_nearest_hover_and_nonzero_scale() -> None:
-    chart = build_portfolio_chart(pd.DataFrame([[2025, 1000.0]], columns=["Year", "Portfolio"]), currency="USD")
-
-    chart_spec = chart.to_dict()
-    assert chart_spec["encoding"]["y"]["scale"]["zero"] is False
-    assert any(param.get("select", {}).get("nearest") is True for param in chart_spec.get("params", []))
-
-
-def test_sanitize_numeric_input_strips_whitespace_and_commas() -> None:
-    assert sanitize_numeric_input(" 1,234.50 ") == 1234.5
-    assert sanitize_numeric_input("2,000") == 2000.0
-    assert sanitize_numeric_input("  42  ") == 42.0
-
-
-def test_progressive_tax_uses_marginal_rates() -> None:
-    brackets = [
-        {"up_to": 10000.0, "rate": 0.10},
-        {"up_to": 50000.0, "rate": 0.20},
-        {"up_to": None, "rate": 0.30},
-    ]
-
-    assert progressive_tax(50000.0, brackets) == 9000.0
-    assert progressive_tax(60000.0, brackets) == 12000.0
-    assert progressive_tax(-1.0, brackets) == 0.0
-
-
-def test_sync_session_state_from_config_updates_widget_values() -> None:
-    config = default_config()
-    config["assumptions"]["inflation_rate"] = 0.04
-    config["people"][0].update({
-        "base_income": 123456,
-        "annual_expense": 45678,
-        "tax_bracket": "US federal 2026",
-    })
-    config["people"][0]["accounts"][0].update({"name": "Brokerage", "balance": 54321.0, "currency": "USD", "return_rate": 0.07})
-    state: dict[str, object] = {}
-
-    sync_session_state_from_config(config, state)
-
-    assert state["inflation_rate"] == "0.04"
-    assert state["base_income_0"] == "123456"
-    assert state["annual_expense_0"] == "45678.0"
-    assert state["balance_0_0"] == "54321.0"
-    assert state["return_rate_0_0"] == "0.07"
-
-
-def test_sync_session_state_from_config_preserves_user_edits_over_default_values() -> None:
-    config = default_config()
-    state = {"annual_expense_0": "9876"}
-
-    sync_session_state_from_config(config, state)
-
-    assert state["annual_expense_0"] == "9876"
-
-
-def test_widget_state_keys_can_be_cleared_before_reload() -> None:
-    config = default_config()
-    state = {"inflation_rate": "0.04", "annual_expense_0": "9876", "unused": "value"}
-
-    for key in widget_state_keys(config):
-        state.pop(key, None)
-
-    assert "inflation_rate" not in state
-    assert "annual_expense_0" not in state
-    assert state["unused"] == "value"
-
-    sync_session_state_from_config(config, state)
-
-    assert state["inflation_rate"] == "0.03"
-    assert state["annual_expense_0"] == "0.0"
-
-
-def test_default_config_has_global_year_fields() -> None:
-    config = default_config()
-
-    assert "start_year" in config["assumptions"]
-    assert "retirement_year" in config["assumptions"]
-    assert "end_year" in config["assumptions"]
-    # start_year <= retirement_year <= end_year
-    assert config["assumptions"]["start_year"] <= config["assumptions"]["retirement_year"]
-    assert config["assumptions"]["retirement_year"] <= config["assumptions"]["end_year"]
-
-
-def test_default_config_has_no_per_person_age_fields() -> None:
-    config = default_config()
-
-    for person in config["people"]:
-        assert "current_age" not in person
-        assert "retirement_age" not in person
-
-
-def test_prepare_config_strips_obsolete_per_person_age_fields() -> None:
-    config = default_config()
-    config["people"][0]["current_age"] = 40
-    config["people"][0]["retirement_age"] = 65
-
-    prepare_config(config)
-
-    assert "current_age" not in config["people"][0]
-    assert "retirement_age" not in config["people"][0]
-
-
-def test_prepare_config_migrates_legacy_year_fields() -> None:
-    config = default_config()
-    # Remove new fields to simulate old plan
-    del config["assumptions"]["start_year"]
-    del config["assumptions"]["retirement_year"]
-    del config["assumptions"]["end_year"]
-    # Set old fields
-    config["assumptions"]["starting_year"] = 2030
-    config["assumptions"]["years"] = 20
-    config["assumptions"]["life_expectancy"] = 60
-    config["people"][0]["current_age"] = 40
-    config["people"][0]["retirement_age"] = 55
-
-    prepare_config(config)
-
-    assert config["assumptions"]["start_year"] == 2030
-    # retirement_year = 2030 + (55 - 40) = 2045
-    assert config["assumptions"]["retirement_year"] == 2045
-    # end_year = 2030 + (60 - 40) = 2050
-    assert config["assumptions"]["end_year"] == 2050
-
-
-def test_prepare_config_clamps_year_order() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2030
-    config["assumptions"]["retirement_year"] = 2020  # before start
-    config["assumptions"]["end_year"] = 2025  # before retirement
-
-    prepare_config(config)
-
-    # Should be clamped to start_year <= retirement_year <= end_year
-    assert config["assumptions"]["retirement_year"] == 2030
-    assert config["assumptions"]["end_year"] == 2030
-
-
-def test_projection_includes_start_year_and_end_year() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2030
-    config["assumptions"]["retirement_year"] = 2032
-    config["assumptions"]["end_year"] = 2035
-
-    projection = project_retirement(config)
-
-    assert len(projection) == 6  # 2030 to 2035 inclusive
-    assert projection.iloc[0]["Year"] == 2030
-    assert projection.iloc[-1]["Year"] == 2035
-    assert projection.iloc[0]["Portfolio"] == 250000.0
-
-
-def test_projection_uses_global_retirement_year() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2028
-    config["assumptions"]["end_year"] = 2030
-    config["people"][0]["base_income"] = 0.0
-    config["people"][0]["annual_expense"] = 0.0
-    config["people"][0]["annual_expense_pre_retirement"] = 0.0
-    config["people"][0]["annual_expense_post_retirement"] = 100.0
-    config["people"][0]["accounts"][0]["balance"] = 1000.0
-    config["people"][0]["accounts"][0]["return_rate_pre_retirement"] = 0.0
-    config["people"][0]["accounts"][0]["return_rate_post_retirement"] = 0.0
-    config["people"][0]["accounts"][0]["return_rate"] = 0.0
-
-    projection = project_retirement(config)
-
-    # All years 2026, 2027 should be Accumulation; 2028, 2029, 2030 should be Retirement
-    assert list(projection["Phase"]) == ["Accumulation", "Accumulation", "Retirement", "Retirement", "Retirement"]
-    # No withdrawals happen in accumulation phase
-    for index in range(2):
-        assert projection.iloc[index]["Withdrawal"] == 0.0
-    # Withdrawals happen in retirement phase
-    for index in range(2, 5):
-        assert projection.iloc[index]["Withdrawal"] > 0.0
-
-
-def test_portfolio_total_is_derived_from_account_balances() -> None:
-    config = default_config()
-    config["people"][0]["accounts"][0]["balance"] = 100000.0
-    config["assumptions"]["end_year"] = config["assumptions"]["start_year"]  # 0 years
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[0]["Portfolio"] == 100000.0
-
-
-def test_account_returns_are_applied_independently() -> None:
-    config = default_config()
-    config["assumptions"]["end_year"] = config["assumptions"]["start_year"] + 1
-    config["people"][0]["base_income"] = 0.0
-    config["people"][0]["annual_expense"] = 0.0
-    config["people"][0]["accounts"] = [
-        {"name": "Conservative", "balance": 100.0, "return_rate": 0.0, "contribution_percent": 0.5},
-        {"name": "Growth", "balance": 100.0, "return_rate": 0.10, "contribution_percent": 0.5},
-    ]
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[1]["Portfolio"] == pytest.approx(210.0)
-
-
-def test_account_uses_separate_rates_before_and_after_retirement() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2028
-    config["assumptions"]["end_year"] = 2030
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense": 0.0,
-        "income_growth": 0.0,
-    })
-    config["people"][0]["accounts"][0].update({
-        "balance": 100.0,
-        "return_rate_pre_retirement": 0.10,
-        "return_rate_post_retirement": 0.05,
-    })
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[1]["Portfolio"] == pytest.approx(110.0)
-    assert projection.iloc[2]["Portfolio"] == pytest.approx(115.5)
-
-
-def test_contributions_can_be_allocated_by_percentage_per_account() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2091  # Very late, no retirement during test
-    config["assumptions"]["end_year"] = 2092
-    config["display_currency"] = "USD"
-    person = config["people"][0]
-    person.update({
-        "base_income": 1000.0,
-        "base_income_currency": "USD",
-        "annual_expense": 0.0,
-        "annual_expense_currency": "USD",
-        "income_growth": 0.0,
-        "tax_bracket": "US federal 2026",
-    })
-    person["accounts"] = [
-        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
-        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.75},
-    ]
-
-    projection = project_retirement(config, group_by="Account")
-    year_one = projection[projection["Year"] == 2027].set_index("Group")["Portfolio"]
-
-    assert year_one["Cash"] == pytest.approx(325.0)
-    assert year_one["Brokerage"] == pytest.approx(875.0)
-
-
-def test_missing_contribution_percent_defaults_to_one() -> None:
-    config = default_config()
-    config["people"][0]["accounts"][0].pop("contribution_percent", None)
-
-    prepare_config(config)
-
-    assert config["people"][0]["accounts"][0]["contribution_percent"] == 1.0
-
-
-def test_contribution_percent_errors_when_rates_do_not_sum_to_one() -> None:
-    config = default_config()
-    person = config["people"][0]
-    person["accounts"] = [
-        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
-        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.25},
-    ]
-
-    errors = contribution_allocation_errors(config)
-
-    assert errors == ["Primary: contribution rates must sum to 1 (currently 0.5)."]
-
-
-def test_project_retirement_requires_contribution_percents_to_sum_to_one() -> None:
-    config = default_config()
-    config["people"][0]["accounts"] = [
-        {"name": "Cash", "balance": 100.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.4},
-        {"name": "Brokerage", "balance": 200.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.4},
-    ]
-
-    with pytest.raises(ValueError, match="contribution rates must sum to 1"):
-        project_retirement(config)
-
-
-def test_people_use_separate_pre_and_post_retirement_expenses() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2027
-    config["assumptions"]["end_year"] = 2028
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense_pre_retirement": 50.0,
-        "annual_expense_post_retirement": 200.0,
-        "income_growth": 0.0,
-    })
-    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
-
-    projection = project_retirement(config)
-
-    # Year 2027 is retirement year, so withdrawal uses post-retirement expense
-    # Withdrawal with tax: 200 * 1.03 = 206
-    assert projection.iloc[1]["Withdrawal"] == pytest.approx(206.0)
-    assert projection.iloc[1]["Portfolio"] == pytest.approx(773.4)
-
-
-def test_working_year_income_tax_is_calculated_on_gross_income() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2091  # Very late
-    config["assumptions"]["end_year"] = 2092
-    config["display_currency"] = "USD"
-    person = config["people"][0]
-    person.update({
-        "base_income": 15000.0,
-        "base_income_currency": "USD",
-        "annual_expense": 3000.0,
-        "annual_expense_currency": "USD",
-        "income_growth": 0.0,
-        "tax_bracket": "US federal 2026",
-    })
-    person["accounts"][0].update({"balance": 100000.0, "return_rate": 0.0})
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[1]["Estimated tax"] == pytest.approx(1544.56)
-    assert projection.iloc[1]["Contributions"] == pytest.approx(10365.44)
-
-
-def test_projection_converts_mixed_currency_accounts_to_display_currency() -> None:
-    config = default_config()
-    config["assumptions"]["end_year"] = config["assumptions"]["start_year"]
-    config["people"][0]["accounts"][0]["balance"] = 50.0
-    config["display_currency"] = "EUR"
-    config["currencies"]["EUR"] = 2.0
-    config["people"][0]["accounts"] = [
-        {"name": "USD account", "balance": 50.0, "currency": "USD", "return": 0.0, "contribution_percent": 0.5},
-        {"name": "EUR account", "balance": 25.0, "currency": "EUR", "return": 0.0, "contribution_percent": 0.5},
-    ]
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[0]["Portfolio"] == 50.0
-
-
-def test_default_config_uses_supported_currency_defaults_and_tax_presets() -> None:
-    config = default_config()
-
-    assert set(config["currencies"]) == {"USD", "HKD", "AUD"}
-    assert config["display_currency"] == "HKD"
-    assert set(TAX_BRACKETS) == {"US federal 2026", "Hong Kong salaries tax 2025/26"}
-    assert config["people"][0]["tax_bracket"] == "US federal 2026"
-    assert "inflation_rate" in config["assumptions"]
-    assert "start_year" in config["assumptions"]
-    assert "retirement_year" in config["assumptions"]
-    assert "end_year" in config["assumptions"]
-    assert "base_income" in config["people"][0]
-    assert "annual_expense" in config["people"][0]
-    assert "income_growth" in config["people"][0]
-    assert "return_rate" in config["people"][0]["accounts"][0]
-    assert config["people"][0]["accounts"][0]["contribution_percent"] == 1.0
-
-
-def test_projection_uses_global_years_to_set_horizon() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2028
-    config["assumptions"]["end_year"] = 2028  # 3 years total (2026, 2027, 2028)
-    config["people"][0].update({"base_income": 10.0, "annual_expense": 5.0, "income_growth": 0.0})
-    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
-
-    projection = project_retirement(config)
-
-    assert len(projection) == 3
-    assert projection.iloc[-1]["Year"] == 2028
-
-
-def test_projection_draws_down_portfolio_after_retirement() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2026  # Immediate retirement
-    config["assumptions"]["end_year"] = 2028
-    config["people"][0].update({"base_income": 10.0, "annual_expense": 5.0, "income_growth": 0.0})
-    config["people"][0]["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
-
-    projection = project_retirement(config)
-
-    assert projection.iloc[1]["Withdrawal"] > 0.0
-    assert projection.iloc[1]["Portfolio"] < projection.iloc[0]["Portfolio"]
-
-
-def test_projection_separates_accumulation_and_retirement() -> None:
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2028
-    config["assumptions"]["end_year"] = 2030
-    config["display_currency"] = "USD"
-    person = config["people"][0]
-    person.update({
-        "base_income": 10.0,
-        "base_income_currency": "USD",
-        "income_growth": 0.0,
-        "annual_expense": 5.0,
-        "annual_expense_currency": "USD",
-    })
-    person["accounts"][0].update({"balance": 1000.0, "return_rate": 0.0})
-
-    projection = project_retirement(config)
-
-    # 2026 and 2027 are accumulation, 2028-2030 are retirement
-    assert list(projection["Phase"]) == ["Accumulation", "Accumulation", "Retirement", "Retirement", "Retirement"]
-    assert projection.iloc[1]["Withdrawal"] == 0.0
-    assert projection.iloc[2]["Withdrawal"] > 0.0
-
-
-def test_projection_can_group_portfolio_by_person_or_account() -> None:
-    config = default_config()
-    config["assumptions"]["end_year"] = config["assumptions"]["start_year"]
-    config["people"][0]["accounts"][0]["contribution_percent"] = 0.5
-    config["people"][0]["accounts"].append({"name": "Second", "balance": 500.0, "currency": "USD", "return_rate": 0.0, "contribution_percent": 0.5})
-
-    by_person = project_retirement(config, group_by="Person")
-    by_account = project_retirement(config, group_by="Account")
-
-    assert by_person.iloc[0]["Group"] == "Primary"
-    assert by_person.iloc[0]["Year"] == config["assumptions"]["start_year"]
-    assert set(by_account["Group"].unique()) == {"Taxable brokerage", "Second"}
-    assert by_account.groupby("Year")["Portfolio"].sum().iloc[0] == by_person.iloc[0]["Portfolio"]
-    assert set(by_person["Group"].unique()) == {"Primary"}
-
-
-def test_projection_formatting_ignores_text_columns() -> None:
-    projection = project_retirement(default_config())
-    currency_columns = projection.select_dtypes(include="number").columns.difference(["Year"])
-
-    styled_projection = projection.style.format({column: "${:,.0f}" for column in currency_columns})
-
-    assert "Phase" not in currency_columns
-    assert "Accumulation" in styled_projection.to_html()
-
-
-def test_projection_returns_year_money_runs_out() -> None:
-    # Test case: money runs out during projection
-    config = default_config()
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2027  # Retire next year
-    config["assumptions"]["end_year"] = 2036  # 10 years total
-    config["people"][0]["accounts"][0]["balance"] = 100.0
-    config["people"][0]["accounts"][0]["return_rate"] = 0.0
-    config["people"][0]["base_income"] = 0.0
-    config["people"][0]["annual_expense"] = 50.0  # Expense exceeds return
-    config["people"][0]["accounts"][0]["return_rate_pre_retirement"] = 0.0
-    config["people"][0]["accounts"][0]["return_rate_post_retirement"] = 0.0
-
-    projection = project_retirement(config)
-
-    running_out_year = year_money_runs_out(projection)
-
-    # Should find a year when money runs out
-    assert running_out_year is not None
-    # Retirement starts 2027, $100 / $50/yr = 2 years; runs out in 2028
-    assert running_out_year == 2028
-
-    # Test case: money doesn't run out
-    config2 = default_config()
-    config2["assumptions"]["start_year"] = 2026
-    config2["assumptions"]["retirement_year"] = 2051
-    config2["assumptions"]["end_year"] = 2056
-    config2["people"][0]["accounts"][0]["balance"] = 10000.0
-    config2["people"][0]["accounts"][0]["return_rate_pre_retirement"] = 0.10
-    config2["people"][0]["accounts"][0]["return_rate_post_retirement"] = 0.10
-    config2["people"][0]["base_income"] = 0.0
-    config2["people"][0]["annual_expense"] = 100.0  # Small expense
-
-    projection2 = project_retirement(config2)
-
-    running_out_year2 = year_money_runs_out(projection2)
-
-    assert running_out_year2 is None
-
-
-def test_minimum_required_portfolio_size_returns_current_when_already_sufficient() -> None:
-    """When a portfolio is already sufficient, return current portfolio size."""
-    config = default_config()
-    config["assumptions"]["inflation_rate"] = 0.0
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense_pre_retirement": 0.0,
-        "annual_expense_post_retirement": 0.0,
-    })
-    config["people"][0]["accounts"][0].update({
-        "balance": 1000000.0,
-        "return_rate_pre_retirement": 0.06,
-        "return_rate_post_retirement": 0.06,
-    })
-
-    result = calculator.minimum_required_portfolio_size(config)
-
-    assert result == pytest.approx(1000000.0)
-
-
-def test_minimum_required_portfolio_size_finds_minimum_safe_retirement_year() -> None:
-    """Return the portfolio size at the earliest safe retirement year."""
-    # 10K balance, 1000/yr expense, start=2026, end=2036 (10 years)
-    # Retirement at 2026: 10 years of 1000 = 0 exactly at end year. Counts as running out.
-    # Retirement at 2027: 9 years of 1000 = 9000, leaving 1000. Safe.
-    config = default_config()
-    config["assumptions"]["inflation_rate"] = 0.0
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2026
-    config["assumptions"]["end_year"] = 2036
-    # Use HKD currency which has very low tax rates so tax impact is minimal
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense_pre_retirement": 0.0,
-        "annual_expense_post_retirement": 1000.0,
-        "tax_bracket": "Hong Kong salaries tax 2025/26",
-    })
-    config["people"][0]["accounts"][0].update({
-        "balance": 10000.0,
-        "return_rate_pre_retirement": 0.0,
-        "return_rate_post_retirement": 0.0,
-    })
-
-    result = calculator.minimum_required_portfolio_size(config)
-
-    # Earliest safe year is 2027. Portfolio at 2027 should be ~10000 (no growth, no contributions)
-    # The exact value accounts for HK tax on withdrawal
-    assert result > 0
-
-
-def test_minimum_required_portfolio_size_returns_current_when_no_safe_year_exists() -> None:
-    """Return current portfolio when money runs out regardless of retirement year."""
-    config = default_config()
-    config["assumptions"]["inflation_rate"] = 0.0
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2026
-    config["assumptions"]["end_year"] = 2126
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense_pre_retirement": 0.0,
-        "annual_expense_post_retirement": 1000.0,
-    })
-    config["people"][0]["accounts"][0].update({
-        "balance": 100.0,
-        "return_rate_pre_retirement": 0.0,
-        "return_rate_post_retirement": 0.0,
-    })
-
-    result = calculator.minimum_required_portfolio_size(config)
-
-    # Money runs out immediately regardless of retirement year
-    assert result == pytest.approx(100.0)
-
-
-def test_minimum_required_portfolio_size_with_two_people() -> None:
-    """Minimum required considers the latest safe retirement year for all people."""
-    config = default_config()
-    config["assumptions"]["inflation_rate"] = 0.0
-    config["assumptions"]["start_year"] = 2026
-    config["assumptions"]["retirement_year"] = 2026
-    config["assumptions"]["end_year"] = 2076
-    # Person 1: small balance, safe retirement at 2027
-    config["people"][0].update({
-        "base_income": 0.0,
-        "annual_expense_pre_retirement": 0.0,
-        "annual_expense_post_retirement": 1000.0,
-    })
-    config["people"][0]["accounts"][0].update({
-        "balance": 20000.0,
-        "return_rate_pre_retirement": 0.05,
-        "return_rate_post_retirement": 0.04,
-    })
-    # Person 2: larger balance, safe retirement at 2030
-    config["people"].append({
-        "name": "Later",
-        "base_income": 0.0,
-        "base_income_currency": "USD",
-        "annual_expense": 0.0,
-        "annual_expense_pre_retirement": 0.0,
-        "annual_expense_post_retirement": 0.0,
-        "annual_expense_currency": "USD",
-        "income_growth": 0.0,
-        "tax_bracket": "US federal 2026",
-        "accounts": [{"name": "Later account", "balance": 100000.0, "currency": "USD", "return_rate_pre_retirement": 0.05, "return_rate_post_retirement": 0.04, "contribution_percent": 1.0}],
-    })
-
-    result = calculator.minimum_required_portfolio_size(config)
-
-    # Should be positive and not equal to current portfolio (which would mean no safe year found)
-    assert result >= 0.0
