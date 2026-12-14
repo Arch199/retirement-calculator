@@ -1,106 +1,57 @@
 # Retirement Calculator
 
-A configurable Streamlit retirement calculator for modeling portfolio growth, income needs, inflation, dividends, withdrawals, and progressive taxes across multiple people, accounts, and currencies.
+A strongly typed Streamlit retirement calculator for modeling portfolio growth, household cash flows, tracked cost basis, progressive ordinary and capital gains taxes, mixed currencies, inflation-adjusted (real) vs. nominal outputs, and toggleable Monte Carlo sequence-of-returns simulation.
+
+> Explicit user modeling decisions are recorded in [`DECISIONS.md`](DECISIONS.md).
 
 ## Features
 
-- Global assumptions for inflation, projection years, and starting year.
-- Accumulation, transition, and retirement phases based on each person's current and retirement age.
-- Multiple people with an independent tax-bracket preset selection.
-- Code-defined US federal 2026 and Hong Kong salaries tax 2025/26 brackets.
-- Multiple people with independent income values and currencies.
-- Multiple accounts per person with independent balances, currencies, and total return rates.
-- Progressive marginal tax calculation.
-- Exchange-rate inputs for currencies used by the plan.
-- Display-currency selector for metrics, charts, projections, and rollups.
-- JSON plan download and upload.
-- Rollups by person and account.
-- Projection charts and tables can be grouped overall, by person, or by account.
-- Year-by-year Pandas dataframe and portfolio line chart.
+- **Strongly typed core modules:** Domain dataclasses, enums, validation, tax presets, persistence, deterministic engine, and vectorized Monte Carlo engine are cleanly separated from the Streamlit UI.
+- **Global timeline:** Single shared `start_year`, `retirement_year`, and `end_year` across all people in the plan, simulating `start_year` through `end_year` inclusive.
+- **Cash-flow timing:**
+  - Accumulation: existing balances earn annual returns first; salaries, income taxes, and pre-retirement expenses settle at year-end, with net household surpluses contributed at year-end (earning returns starting the next year) and household deficits drawn from the portfolio.
+  - Retirement: monthly withdrawals balanced pro-rata across accounts, using either **Per-person (own accounts first)** (each person draws from their own accounts with spillover if empty) or **Tax-optimal (shared household)** (post-retirement only: fills expiring 0% capital-gains brackets first, then permanent 0%-CGT accounts, then lowest marginal capital-gains rate).
+- **Taxable brokerage cost basis & capital gains tax:**
+  - All accounts track cost basis (`cost_basis`). Only the realized gain fraction of withdrawals is subject to capital gains tax.
+  - Withdrawals are mathematically grossed up so net cash received matches after-tax spending needs.
+- **Built-in inflation-indexed tax presets:**
+  - **US Federal 2026 (Single):** Includes the $16,100 standard deduction, ordinary income brackets (10%–37%), and stacked long-term capital gains brackets (0% / 15% / 20%).
+  - **Hong Kong Salaries Tax 2025/26:** Includes the HKD 132,000 basic allowance, progressive brackets (2%–17%) capped by the two-tiered standard rate (15% up to HKD 5,000,000; 16% above), and 0% capital gains tax on withdrawals.
+- **Nominal geometric-mean rate inputs with real/nominal output toggle:** All rate inputs are nominal total returns (geometric mean / CAGR, including reinvested dividends net of dividend tax/withholding drag); projected outputs default to today's (real) dollars with a sidebar toggle for nominal dollars.
+- **Toggleable Monte Carlo simulation:** Seeded lognormal simulation with per-account pre/post-retirement volatilities, success rate, percentile fan chart (10th/25th/50th/75th/90th), and a target success-rate slider driving minimum required retirement portfolio and earliest safe retirement year.
+- **Mixed currencies & JSON persistence:** USD, HKD, and AUD defaults (plus custom currencies), clean v2 JSON export/import, and automatic one-way migration from legacy v1 JSON plans.
 
-## Setup
+## Code Structure
 
-Use Python 3.10 or newer.
+- `constants.py` — Default assumptions, currencies, UI bounds, Monte Carlo defaults, and `default_plan()`.
+- `models.py` — Domain dataclasses, enums (`TaxRegimeId`, `Phase`, `DisplayUnits`), currency helpers, `validate_plan()`, and result dataframe formatting (`ProjectionResult`, `MonteCarloResult`).
+- `taxes.py` — `TAX_REGIMES`, ordinary income tax, stacked capital gains schedule, and exact piecewise-linear withdrawal gross-up solver.
+- `persistence.py` — v2 JSON serialization/deserialization and one-way migration from legacy v1 plans.
+- `calculator.py` — Deterministic projection engine, holdings rollups, `minimum_required_portfolio_at_retirement`, and `minimum_safe_retirement_year`.
+- `monte_carlo.py` — Vectorized NumPy lognormal Monte Carlo simulation and target-success-rate solvers.
+- `app.py` — Streamlit UI, stable UUID widget state management, Altair charts, and formatted tables.
 
-```powershell
-python -m pip install -r requirements.txt
+## Setup & Running
+
+Use Python 3.12 (or 3.10+):
+
+```bash
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements.txt
+./.venv/bin/python -m streamlit run app.py
 ```
-
-Start the app:
-
-```powershell
-python -m streamlit run app.py
-```
-
-Streamlit will print a local URL, usually `http://localhost:8501`.
-
-## Using The Calculator
-
-1. Set global inflation and projection assumptions in the sidebar.
-2. Enter income for each person and choose its currency.
-3. Edit exchange rates in the sidebar. Rates are defined as USD value for one unit of each currency.
-4. Choose the currency used to display metrics, charts, and tables.
-5. Add people, set each person's current and retirement age, choose a tax-bracket preset, and add accounts with balances and return rates in the main panel.
-6. Download the plan as JSON to save it, or upload a previously saved JSON plan.
-
-The portfolio total is derived from account balances. During accumulation, account return rates and person contributions grow the portfolio. During retirement, contributions stop and person income needs drive withdrawals and taxes. All monetary values are converted to a common USD calculation basis and results are converted into the selected display currency. New plans use HKD as the default input and display currency.
-
-## Assumptions and model behavior
-
-This calculator uses a phased retirement model rather than a single lifetime cashflow model:
-
-- Each person has a `current_age` and a `retirement_age`.
-- A person is considered retired when their age is greater than or equal to `retirement_age`.
-- The year is classified as:
-  - `Accumulation` when nobody has retired yet,
-  - `Transition` when at least one person is retired but not everyone is retired,
-  - `Retirement` when everyone is retired.
-- During the `Accumulation` phase, the portfolio is treated as a working portfolio, not a retirement drawdown portfolio. Salary income is modeled for people who are still working, taxes are applied to gross salary income before expenses are considered, and contributions are added to accounts. In this phase, `Income need` and `Withdrawal` remain zero because there are no retiree withdrawals yet; `Estimated tax` reflects working-year income tax instead.
-- During the `Transition` and `Retirement` phases, only the retired population creates a spending need. The model computes `income_need` as the sum of annual expenses for people who are retired.
-- `Withdrawal` is capped at the available portfolio and the retired-person expense need for that year.
-- `Estimated tax` is the marginal tax on the retiree withdrawal amount in retirement, and on gross salary income during working years, using that person's selected tax-bracket preset.
-- `Net cash need` is the withdrawal plus tax amount needed from the portfolio in that year.
-
-## Calculation flow
-
-The yearly projection follows this pattern:
-
-1. Convert all account balances and income/expense values into USD using the configured exchange rates.
-2. For each year, calculate each person's age and retirement state.
-3. If nobody is retired yet:
-   - working people earn income,
-   - taxes are applied to gross salary income,
-   - annual expenses reduce the remaining surplus,
-   - the remaining surplus is split across each working person's accounts using that account's `contribution_percent` (a value between 0 and 1, with all of a person's accounts summing to 1; defaults to 1 when a single account is present),
-   - the projection raises an error and the UI flags the person if their contribution rates do not sum to 1,
-   - account returns are then applied to the portfolio.
-4. Once at least one person is retired:
-   - `income_need` becomes the total annual spending requirement of the retired people,
-   - `withdrawal_need` is the smaller of the retired spending need and the current portfolio,
-   - tax is estimated on the retiree withdrawal using the selected marginal tax bracket,
-   - the portfolio is reduced proportionally across the person's accounts by the withdrawal plus tax.
-5. All USD values are converted back to the configured display currency for reporting.
-
-This means the calculator is designed to model contributions and growth during working years, then cash withdrawals and taxes after retirement starts.
-
-## JSON Plans
-
-Plans contain three main sections:
-
-- `assumptions`: global projection settings.
-- `currencies`: exchange rates relative to USD.
-- `people`: people, their selected tax-bracket preset, and their accounts.
-
-Account balances and person income values include a `currency` field. Account returns are stored as `return_rate`. Tax thresholds are defined in code by preset and converted from their source currency during projection. The supported default currencies are USD, HKD, and AUD, with HKD selected by default. Older plans with global income, portfolio, or account `return` fields are migrated when loaded; missing currencies default to USD and missing tax presets default to US federal 2026.
 
 ## Tests
 
-Behavioral checks live in `tests/test_calculator.py` and cover progressive tax brackets, projection horizons, portfolio scaling, independent account returns, and mixed-currency conversion.
+Focused pytest suites live in `tests/`:
+- `tests/test_persistence.py`
+- `tests/test_taxes.py`
+- `tests/test_calculator.py`
+- `tests/test_monte_carlo.py`
+- `tests/test_app.py`
 
-Run them with pytest:
+Run all tests with:
 
-```powershell
-python -m pytest -q
+```bash
+./.venv/bin/python -m pytest -v
 ```
-
-Do not use ad hoc manual assertions as a substitute for the test suite.
