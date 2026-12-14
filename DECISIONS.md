@@ -63,3 +63,9 @@
 
 ### Saved Plan Configuration
 - Store all assumptions, toggles, and figures that affect calculation results in the saved JSON plan configuration.
+
+### Maximum Sustainable Post-Retirement Expenses Graph
+- Plot the maximum sustainable annual combined household post-retirement spending (sum across all people per year) on the Y-axis versus retirement year on the X-axis, displayed in start-year (real) dollars by default and retirement-year nominal dollars when toggled to Nominal.
+- Under the `Per-person` withdrawal strategy with multiple people, allocate candidate total post-retirement spending proportionally to each person's configured post-retirement expense, falling back to an equal split across people if all configured post-retirement expenses are zero.
+- In Monte Carlo mode, solve for the maximum annual post-retirement spending meeting the target success rate slider, with the deterministic curve overlaid as a dashed baseline.
+- Compute across `start_year` through `end_year` inclusive and provide a retirement-year range slider above the chart so users can zoom into any window.

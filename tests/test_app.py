@@ -226,3 +226,85 @@ def test_app_save_plan_json_immediately_includes_latest_toggles_and_edits(
     assert loaded_plan.people[0].accounts[0].balance == pytest.approx(2_500_000.0)
 
 
+def test_max_expense_chart_builder_deterministic_mc_and_empty() -> None:
+    import math
+
+    det_df = pd.DataFrame(
+        [
+            {"Retirement year": 2026, "Max annual expense": 100_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2027, "Max annual expense": 150_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2028, "Max annual expense": 220_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2029, "Max annual expense": 350_000.0, "Configured annual expense": 300_000.0},
+        ]
+    )
+    det_chart = app.build_max_expense_chart(det_df, currency="HKD", retirement_year=2028)
+    det_spec = det_chart.to_dict()
+    assert "layer" in det_spec
+    assert any(
+        layer.get("mark", {}).get("type") == "rule" or layer.get("mark") == "rule"
+        for layer in det_spec["layer"]
+    )
+
+    # Vertical rule should be omitted when retirement_year is outside the zoomed range
+    zoomed_df = det_df[det_df["Retirement year"] >= 2028]
+    zoomed_chart = app.build_max_expense_chart(zoomed_df, currency="HKD", retirement_year=2026)
+    zoomed_spec = zoomed_chart.to_dict()
+    assert not any(
+        layer.get("mark", {}).get("type") == "rule" or layer.get("mark") == "rule"
+        for layer in zoomed_spec["layer"]
+    )
+
+    mc_df = pd.DataFrame(
+        [
+            {"Retirement year": 2026, "Max annual expense": 80_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2027, "Max annual expense": 120_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2028, "Max annual expense": 180_000.0, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2029, "Max annual expense": 290_000.0, "Configured annual expense": 300_000.0},
+        ]
+    )
+    mc_chart = app.build_max_expense_chart(
+        det_df,
+        currency="HKD",
+        retirement_year=2028,
+        mc_df=mc_df,
+        target_success_rate=0.90,
+    )
+    mc_spec = mc_chart.to_dict()
+    assert len(mc_spec["layer"]) >= 4
+
+    empty_df = pd.DataFrame(
+        [
+            {"Retirement year": 2026, "Max annual expense": math.nan, "Configured annual expense": 300_000.0},
+            {"Retirement year": 2027, "Max annual expense": math.nan, "Configured annual expense": 300_000.0},
+        ]
+    )
+    empty_chart = app.build_max_expense_chart(empty_df, currency="HKD", retirement_year=2026)
+    assert "layer" in empty_chart.to_dict()
+
+
+def test_app_renders_max_expense_graph_and_range_slider() -> None:
+    at = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+    assert not at.exception
+
+    subheaders = [s.value for s in at.subheader]
+    assert "Maximum sustainable post-retirement expenses" in subheaders
+
+    range_slider = at.slider(key="g0_max_exp_year_range")
+    assert range_slider.value == (2026, 2086)
+
+    range_slider.set_value((2030, 2055)).run()
+    assert not at.exception
+    assert at.slider(key="g0_max_exp_year_range").value == (2030, 2055)
+
+    at.radio(key="g0_display_units").set_value("Nominal (future) dollars").run()
+    assert not at.exception
+
+    at.checkbox(key="g0_mc_enabled").check().run()
+    assert not at.exception
+
+    # Single-year horizon must not crash the retirement-year range slider
+    at.number_input(key="g0_end_year").set_value(2026).run()
+    assert not at.exception
+
+
+

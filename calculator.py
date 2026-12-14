@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import models
 import taxes
@@ -457,6 +457,8 @@ def _step_retirement_year(
     year_index: int,
     inflation_rate: float,
     strategy: models.RetirementWithdrawalStrategy = models.RetirementWithdrawalStrategy.PER_PERSON,
+    annual_expenses_real_usd: Sequence[float] | None = None,
+    monthly_growth_override: Sequence[Sequence[Sequence[float]]] | None = None,
 ) -> tuple[float, float, float, float, float, float, float]:
     """
     Simulate one retirement year over 12 monthly steps:
@@ -471,30 +473,35 @@ def _step_retirement_year(
     ordinary_zero_by_id: dict[str, float] = {}
     total_expense = 0.0
 
-    for p_state in person_states:
+    for p_idx, p_state in enumerate(person_states):
         p_state.ytd_realized_gains_usd = 0.0
         person = p_state.person
-        exp_usd = (
-            models.currency_to_usd(person.annual_expense_post_retirement, person.annual_expense_currency, rates)
-            * inflation_factor
+        base_exp_usd = (
+            float(annual_expenses_real_usd[p_idx])
+            if annual_expenses_real_usd is not None
+            else models.currency_to_usd(person.annual_expense_post_retirement, person.annual_expense_currency, rates)
         )
+        exp_usd = base_exp_usd * inflation_factor
         monthly_need_by_id[person.id] = exp_usd / 12.0
         ordinary_zero_by_id[person.id] = 0.0
         total_expense += exp_usd
 
     total_monthly_need = total_expense / 12.0
 
-    monthly_factors = {
-        acc.id: (1.0 + acc.return_rate_post_retirement) ** (1.0 / 12.0)
-        for p_state in person_states
-        for acc in p_state.accounts
-    }
+    if monthly_growth_override is None:
+        monthly_factors = {
+            acc.id: (1.0 + acc.return_rate_post_retirement) ** (1.0 / 12.0)
+            for p_state in person_states
+            for acc in p_state.accounts
+        }
+    else:
+        monthly_factors = {}
 
     total_gross_withdrawal = 0.0
     total_cg_tax = 0.0
     total_shortfall = 0.0
 
-    for _month in range(12):
+    for month in range(12):
         if strategy is models.RetirementWithdrawalStrategy.TAX_OPTIMAL:
             gross, cg_tax, unmet = _withdraw_tax_optimal(
                 person_states=person_states,
@@ -514,10 +521,15 @@ def _step_retirement_year(
         total_cg_tax += cg_tax
         total_shortfall += unmet
 
-        for p_state in person_states:
-            for acc in p_state.accounts:
+        for p_idx, p_state in enumerate(person_states):
+            for a_idx, acc in enumerate(p_state.accounts):
                 if acc.balance_usd > 0.0:
-                    acc.balance_usd *= monthly_factors[acc.id]
+                    factor = (
+                        float(monthly_growth_override[p_idx][a_idx][month])
+                        if monthly_growth_override is not None
+                        else monthly_factors[acc.id]
+                    )
+                    acc.balance_usd *= factor
 
     return 0.0, total_expense, 0.0, total_gross_withdrawal, 0.0, total_cg_tax, total_shortfall
 
@@ -795,3 +807,160 @@ def minimum_safe_retirement_year(plan: models.RetirementPlan) -> int | None:
         if project_retirement(candidate_plan).year_money_runs_out is None:
             return candidate
     return None
+
+
+def _clone_person_states(states: list[_PersonState]) -> list[_PersonState]:
+    return [
+        _PersonState(
+            person=p_state.person,
+            label=p_state.label,
+            accounts=[
+                _AccountState(
+                    id=acc.id,
+                    label=acc.label,
+                    balance_usd=acc.balance_usd,
+                    cost_basis_usd=acc.cost_basis_usd,
+                    return_rate_pre_retirement=acc.return_rate_pre_retirement,
+                    return_rate_post_retirement=acc.return_rate_post_retirement,
+                    contribution_percent=acc.contribution_percent,
+                )
+                for acc in p_state.accounts
+            ],
+            ytd_realized_gains_usd=0.0,
+        )
+        for p_state in states
+    ]
+
+
+def post_retirement_expense_shares(plan: models.RetirementPlan) -> tuple[float, ...]:
+    """
+    Return per-person shares (summing to 1.0) proportional to each person's configured
+    post-retirement expense in USD, falling back to an equal split if all are zero.
+    """
+    raw_usd = [
+        models.currency_to_usd(
+            person.annual_expense_post_retirement,
+            person.annual_expense_currency,
+            plan.currencies,
+        )
+        for person in plan.people
+    ]
+    total_usd = sum(raw_usd)
+    if total_usd <= _DUST_EPS:
+        n = len(plan.people)
+        return tuple(1.0 / n for _ in plan.people)
+    return tuple(val / total_usd for val in raw_usd)
+
+
+def _configured_annual_post_ret_expense_usd(plan: models.RetirementPlan) -> float:
+    return sum(
+        models.currency_to_usd(
+            person.annual_expense_post_retirement,
+            person.annual_expense_currency,
+            plan.currencies,
+        )
+        for person in plan.people
+    )
+
+
+def maximum_post_retirement_expenses_by_retirement_year(
+    plan: models.RetirementPlan,
+) -> models.MaxExpenseByRetirementYearResult:
+    """
+    For each candidate retirement year in [start_year, end_year], solve for the maximum
+    combined annual post-retirement spending (in start-year real dollars, display_currency)
+    that survives through end_year without shortfall.
+    Returns None for retirement years where pre-retirement deficits already deplete the portfolio.
+    """
+    errors = models.validate_plan(plan)
+    if errors:
+        raise ValueError(" ".join(errors))
+
+    assumptions = plan.assumptions
+    rates = plan.currencies
+    num_years = assumptions.end_year - assumptions.start_year + 1
+    shares = post_retirement_expense_shares(plan)
+    configured_real_usd = _configured_annual_post_ret_expense_usd(plan)
+    configured_real_display = models.usd_to_currency(configured_real_usd, plan.display_currency, rates)
+
+    acc_states = _initialize_person_states(plan)
+    acc_failed = False
+
+    retirement_years: list[int] = []
+    max_expenses_real: list[float | None] = []
+    prev_max_usd: float | None = None
+
+    for candidate_idx in range(num_years):
+        candidate_year = assumptions.start_year + candidate_idx
+        retirement_years.append(candidate_year)
+
+        if acc_failed:
+            max_expenses_real.append(None)
+        else:
+            entry_balance_usd = sum(p_state.total_balance_usd for p_state in acc_states)
+            if entry_balance_usd <= _DUST_EPS:
+                max_expenses_real.append(0.0)
+                prev_max_usd = 0.0
+            else:
+                inf_fac_entry = (1.0 + assumptions.inflation_rate) ** candidate_idx
+                safe_inf = inf_fac_entry if inf_fac_entry > 1e-30 else 1e-30
+                hard_upper = (12.0 * (entry_balance_usd * 1.01 + 1.0)) / safe_inf
+
+                def survives(total_annual_real_usd: float) -> bool:
+                    sim_states = _clone_person_states(acc_states)
+                    annual_per_person = [total_annual_real_usd * s for s in shares]
+                    for y_idx in range(candidate_idx, num_years):
+                        _, _, _, _, _, _, shortfall = _step_retirement_year(
+                            person_states=sim_states,
+                            rates=rates,
+                            year_index=y_idx,
+                            inflation_rate=assumptions.inflation_rate,
+                            strategy=plan.retirement_withdrawal_strategy,
+                            annual_expenses_real_usd=annual_per_person,
+                        )
+                        if shortfall > _EPS:
+                            return False
+                    return True
+
+                lo = 0.0
+                rem_years = num_years - candidate_idx
+                hi = max(1.0, (entry_balance_usd / max(1, rem_years)) * 2.0 / safe_inf)
+                if prev_max_usd is not None and prev_max_usd > 0.0:
+                    hi = max(hi, prev_max_usd * 2.0)
+                hi = min(hi, hard_upper)
+
+                while hi < hard_upper and survives(hi):
+                    lo = hi
+                    hi = min(hard_upper, hi * 2.0)
+
+                for _ in range(60):
+                    if (hi - lo) <= _EPS * max(1.0, hi):
+                        break
+                    mid = 0.5 * (lo + hi)
+                    if survives(mid):
+                        lo = mid
+                    else:
+                        hi = mid
+
+                prev_max_usd = lo
+                max_expenses_real.append(models.usd_to_currency(lo, plan.display_currency, rates))
+
+        if candidate_idx < num_years - 1 and not acc_failed:
+            _, _, _, _, _, _, acc_shortfall = _step_accumulation_year(
+                person_states=acc_states,
+                rates=rates,
+                year_index=candidate_idx,
+                inflation_rate=assumptions.inflation_rate,
+            )
+            if acc_shortfall > _EPS:
+                acc_failed = True
+
+    return models.MaxExpenseByRetirementYearResult(
+        display_currency=plan.display_currency,
+        start_year=assumptions.start_year,
+        inflation_rate=assumptions.inflation_rate,
+        retirement_years=tuple(retirement_years),
+        max_annual_expenses_real=tuple(max_expenses_real),
+        configured_annual_expense_real=configured_real_display,
+        target_success_rate=None,
+    )
