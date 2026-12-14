@@ -479,12 +479,7 @@ def main() -> None:
         if "migration_notice" in st.session_state:
             st.info(st.session_state["migration_notice"])
 
-        st.download_button(
-            "Save plan as JSON",
-            data=persistence.plan_to_json(plan),
-            file_name="retirement-plan.json",
-            mime="application/json",
-        )
+        download_slot = st.empty()
 
     st.subheader("People and accounts")
     regime_options = list(models.TaxRegimeId)
@@ -841,6 +836,15 @@ def main() -> None:
         st.rerun()
 
     st.session_state["plan"] = current_plan
+
+    with download_slot:
+        st.download_button(
+            "Save plan as JSON",
+            data=persistence.plan_to_json(current_plan),
+            file_name="retirement-plan.json",
+            mime="application/json",
+            key="save_plan_btn",
+        )
 
     validation_errors = parse_errors + models.validate_plan(current_plan)
     if validation_errors:

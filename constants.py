@@ -94,4 +94,5 @@ def default_plan() -> models.RetirementPlan:
             target_success_rate=DEFAULT_MONTE_CARLO_TARGET_SUCCESS_RATE,
             seed=DEFAULT_MONTE_CARLO_SEED,
         ),
+        retirement_withdrawal_strategy=DEFAULT_RETIREMENT_WITHDRAWAL_STRATEGY,
     )

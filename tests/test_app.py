@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import app
 import models
+import persistence
 
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
@@ -177,4 +180,49 @@ def test_app_retirement_withdrawal_strategy_and_tooltips() -> None:
     selector.set_value("Tax-optimal (shared household)").run()
     assert not at.exception
     assert at.session_state["plan"].retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.TAX_OPTIMAL
+
+
+def test_app_save_plan_json_immediately_includes_latest_toggles_and_edits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_payloads: list[str] = []
+    real_download_button = st.download_button
+
+    def spy_download_button(*args: object, **kwargs: object) -> bool:
+        data = kwargs.get("data")
+        if data is None and len(args) >= 2:
+            data = args[1]
+        if isinstance(data, str):
+            captured_payloads.append(data)
+        return real_download_button(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(st, "download_button", spy_download_button)
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+    assert not at.exception
+
+    # Toggle withdrawal strategy and immediately inspect exported JSON (single rerun!)
+    captured_payloads.clear()
+    at.selectbox(key="g0_withdrawal_strategy").set_value("Tax-optimal (shared household)").run()
+    assert not at.exception
+    assert captured_payloads, "Expected Save plan as JSON download button to render"
+    exported_dict = json.loads(captured_payloads[-1])
+    assert exported_dict["retirement_withdrawal_strategy"] == "tax_optimal"
+
+    # Toggle Monte Carlo on and immediately inspect exported JSON (single rerun!)
+    captured_payloads.clear()
+    at.checkbox(key="g0_mc_enabled").check().run()
+    assert not at.exception
+    exported_dict = json.loads(captured_payloads[-1])
+    assert exported_dict["monte_carlo"]["enabled"] is True
+
+    # Edit account balance and immediately inspect exported JSON (single rerun!)
+    captured_payloads.clear()
+    at.text_input(key="g0_a_account-1_balance").set_value("2,500,000").run()
+    assert not at.exception
+    loaded_plan, migrated = persistence.load_plan_json(captured_payloads[-1])
+    assert migrated is False
+    assert loaded_plan == at.session_state["plan"]
+    assert loaded_plan.people[0].accounts[0].balance == pytest.approx(2_500_000.0)
+
 

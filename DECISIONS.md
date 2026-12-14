@@ -60,3 +60,6 @@
 
 ### UI Clarity
 - Add a tooltip explaining the `Cost basis` field on accounts.
+
+### Saved Plan Configuration
+- Store all assumptions, toggles, and figures that affect calculation results in the saved JSON plan configuration.
