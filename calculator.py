@@ -211,6 +211,159 @@ def _withdraw_with_spillover(
     return total_gross, total_cg_tax, total_unmet
 
 
+def _active_bracket_info(
+    balance_usd: float,
+    basis_usd: float,
+    ytd_gains_usd: float,
+    schedule: tuple[tuple[float | None, float], ...],
+) -> tuple[float, float]:
+    """Return (effective_tax_rate_on_gross, max_net_in_current_bracket) for a positive balance."""
+    gain_ratio = max(0.0, balance_usd - basis_usd) / balance_usd
+    if gain_ratio <= _DUST_EPS:
+        return 0.0, balance_usd
+
+    for upper_g, rate in schedule:
+        if upper_g is None or ytd_gains_usd < float(upper_g) - _DUST_EPS:
+            eff_rate = gain_ratio * float(rate)
+            if upper_g is None:
+                return eff_rate, float("inf")
+            avail_gain = max(0.0, float(upper_g) - ytd_gains_usd)
+            max_gross = avail_gain / gain_ratio
+            max_net = max_gross * (1.0 - eff_rate)
+            return eff_rate, max_net
+
+    last_rate = float(schedule[-1][1])
+    return gain_ratio * last_rate, float("inf")
+
+
+def _withdraw_tax_optimal(
+    person_states: list[_PersonState],
+    total_need_usd: float,
+    rates: Mapping[str, float],
+    inflation_factor: float,
+) -> tuple[float, float, float]:
+    """
+    Post-retirement tax-optimal shared household withdrawal order:
+      Tier 1: Fill expiring 0% capital-gains brackets (e.g., US standard deduction + 0% LTCG room).
+      Tier 2: Draw from permanent 0%-CGT accounts (e.g., Hong Kong) or zero-gain accounts.
+      Tier 3: Draw from remaining accounts in ascending order of effective marginal CGT rate.
+    """
+    if total_need_usd <= _DUST_EPS:
+        return 0.0, 0.0, 0.0
+
+    schedules = {
+        p_state.person.id: taxes.effective_capital_gains_schedule_usd(
+            ordinary_income_usd=0.0,
+            regime_id=p_state.person.tax_regime,
+            rates=rates,
+            inflation_factor=inflation_factor,
+        )
+        for p_state in person_states
+    }
+
+    if len(person_states) == 1:
+        p_state = person_states[0]
+        return _withdraw_from_person(p_state, total_need_usd, schedules[p_state.person.id])
+
+    unmet = total_need_usd
+    total_gross = 0.0
+    total_cg_tax = 0.0
+
+    # Tier 1: Harvest expiring 0% capital-gains brackets first.
+    tier1_caps: list[tuple[_PersonState, float]] = []
+    for p_state in person_states:
+        bal = p_state.total_balance_usd
+        if bal <= _DUST_EPS:
+            continue
+        sched = schedules[p_state.person.id]
+        if sched[0][1] != 0.0 or sched[0][0] is None:
+            continue
+        basis = sum(acc.cost_basis_usd for acc in p_state.accounts)
+        gain_ratio = max(0.0, bal - basis) / bal
+        if gain_ratio <= _DUST_EPS:
+            continue
+        avail_gain = float(sched[0][0]) - p_state.ytd_realized_gains_usd
+        if avail_gain <= _DUST_EPS:
+            continue
+        cap = min(bal, avail_gain / gain_ratio)
+        if cap > _DUST_EPS:
+            tier1_caps.append((p_state, cap))
+
+    if tier1_caps and unmet > _DUST_EPS:
+        sum_cap = sum(cap for _, cap in tier1_caps)
+        need_for_t1 = unmet
+        covered_t1 = 0.0
+        for p_state, cap in tier1_caps:
+            alloc = cap if sum_cap <= need_for_t1 + _DUST_EPS else need_for_t1 * (cap / sum_cap)
+            gross, cg_tax, left = _withdraw_from_person(p_state, alloc, schedules[p_state.person.id])
+            total_gross += gross
+            total_cg_tax += cg_tax
+            covered_t1 += max(0.0, alloc - left)
+        unmet = max(0.0, unmet - covered_t1)
+
+    # Tier 2: Draw from permanent 0% CGT regimes or zero-gain accounts.
+    if unmet > _DUST_EPS:
+        tier2_bals: list[tuple[_PersonState, float]] = []
+        for p_state in person_states:
+            bal = p_state.total_balance_usd
+            if bal <= _DUST_EPS:
+                continue
+            sched = schedules[p_state.person.id]
+            basis = sum(acc.cost_basis_usd for acc in p_state.accounts)
+            gain_ratio = max(0.0, bal - basis) / bal
+            if sched == ((None, 0.0),) or gain_ratio <= _DUST_EPS:
+                tier2_bals.append((p_state, bal))
+
+        if tier2_bals:
+            sum_bal = sum(bal for _, bal in tier2_bals)
+            need_for_t2 = unmet
+            covered_t2 = 0.0
+            for p_state, bal in tier2_bals:
+                alloc = bal if sum_bal <= need_for_t2 + _DUST_EPS else need_for_t2 * (bal / sum_bal)
+                gross, cg_tax, left = _withdraw_from_person(p_state, alloc, schedules[p_state.person.id])
+                total_gross += gross
+                total_cg_tax += cg_tax
+                covered_t2 += max(0.0, alloc - left)
+            unmet = max(0.0, unmet - covered_t2)
+
+    # Tier 3: Draw from remaining accounts in ascending order of effective marginal CGT rate.
+    while unmet > _DUST_EPS:
+        candidates: list[tuple[_PersonState, float, float, float]] = []
+        for p_state in person_states:
+            bal = p_state.total_balance_usd
+            if bal <= _DUST_EPS:
+                continue
+            basis = sum(acc.cost_basis_usd for acc in p_state.accounts)
+            eff_rate, max_net = _active_bracket_info(
+                bal, basis, p_state.ytd_realized_gains_usd, schedules[p_state.person.id]
+            )
+            candidates.append((p_state, bal, eff_rate, max_net))
+
+        if not candidates:
+            break
+
+        min_eff = min(c[2] for c in candidates)
+        chosen = [c for c in candidates if c[2] <= min_eff + 1e-9]
+        chosen_bal_sum = sum(c[1] for c in chosen)
+        need_now = unmet
+        covered_now = 0.0
+
+        for p_state, bal, _eff_rate, max_net in chosen:
+            alloc = min(need_now * (bal / chosen_bal_sum), max_net)
+            if alloc <= _DUST_EPS:
+                continue
+            gross, cg_tax, left = _withdraw_from_person(p_state, alloc, schedules[p_state.person.id])
+            total_gross += gross
+            total_cg_tax += cg_tax
+            covered_now += max(0.0, alloc - left)
+
+        if covered_now <= _DUST_EPS:
+            break
+        unmet = max(0.0, unmet - covered_now)
+
+    return total_gross, total_cg_tax, unmet
+
+
 def _step_accumulation_year(
     person_states: list[_PersonState],
     rates: Mapping[str, float],
@@ -303,17 +456,17 @@ def _step_retirement_year(
     rates: Mapping[str, float],
     year_index: int,
     inflation_rate: float,
+    strategy: models.RetirementWithdrawalStrategy = models.RetirementWithdrawalStrategy.PER_PERSON,
 ) -> tuple[float, float, float, float, float, float, float]:
     """
     Simulate one retirement year over 12 monthly steps:
-      - At the start of each month, each person draws 1/12 of their annual spending need
-        from their own accounts (with spillover if exhausted).
+      - At the start of each month, withdraw 1/12 of annual spending need using the configured
+        post-retirement withdrawal strategy (`PER_PERSON` or `TAX_OPTIMAL`).
       - Remaining balances compound at monthly nominal post-retirement rates.
     Returns USD totals: (0.0, expenses, 0.0, gross_withdrawal, 0.0, cg_tax, shortfall).
     """
     inflation_factor = (1.0 + inflation_rate) ** year_index
 
-    annual_expense_by_id: dict[str, float] = {}
     monthly_need_by_id: dict[str, float] = {}
     ordinary_zero_by_id: dict[str, float] = {}
     total_expense = 0.0
@@ -325,10 +478,11 @@ def _step_retirement_year(
             models.currency_to_usd(person.annual_expense_post_retirement, person.annual_expense_currency, rates)
             * inflation_factor
         )
-        annual_expense_by_id[person.id] = exp_usd
         monthly_need_by_id[person.id] = exp_usd / 12.0
         ordinary_zero_by_id[person.id] = 0.0
         total_expense += exp_usd
+
+    total_monthly_need = total_expense / 12.0
 
     monthly_factors = {
         acc.id: (1.0 + acc.return_rate_post_retirement) ** (1.0 / 12.0)
@@ -341,13 +495,21 @@ def _step_retirement_year(
     total_shortfall = 0.0
 
     for _month in range(12):
-        gross, cg_tax, unmet = _withdraw_with_spillover(
-            person_states=person_states,
-            needs_by_person_id=monthly_need_by_id,
-            ordinary_income_by_person_id=ordinary_zero_by_id,
-            rates=rates,
-            inflation_factor=inflation_factor,
-        )
+        if strategy is models.RetirementWithdrawalStrategy.TAX_OPTIMAL:
+            gross, cg_tax, unmet = _withdraw_tax_optimal(
+                person_states=person_states,
+                total_need_usd=total_monthly_need,
+                rates=rates,
+                inflation_factor=inflation_factor,
+            )
+        else:
+            gross, cg_tax, unmet = _withdraw_with_spillover(
+                person_states=person_states,
+                needs_by_person_id=monthly_need_by_id,
+                ordinary_income_by_person_id=ordinary_zero_by_id,
+                rates=rates,
+                inflation_factor=inflation_factor,
+            )
         total_gross_withdrawal += gross
         total_cg_tax += cg_tax
         total_shortfall += unmet
@@ -385,6 +547,7 @@ def project_retirement(plan: models.RetirementPlan) -> models.ProjectionResult:
                 rates=rates,
                 year_index=year_index,
                 inflation_rate=assumptions.inflation_rate,
+                strategy=plan.retirement_withdrawal_strategy,
             )
         else:
             gross_inc, exp, contrib, gross_wd, inc_tax, cg_tax, shortfall = _step_accumulation_year(
@@ -578,6 +741,7 @@ def minimum_required_portfolio_at_retirement(
                 rates=rates,
                 year_index=year_index,
                 inflation_rate=assumptions.inflation_rate,
+                strategy=plan.retirement_withdrawal_strategy,
             )
             if shortfall > _EPS:
                 return False

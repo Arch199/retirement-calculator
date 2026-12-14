@@ -45,9 +45,12 @@ def _mc_plan(
 
 
 def test_lognormal_moments_match_expected_return_and_volatility() -> None:
-    expected_return = 0.07
+    expected_cagr = 0.07
     volatility = 0.15
-    mu_log, sigma_log = monte_carlo.lognormal_params(expected_return, volatility)
+    mu_log, sigma_log = monte_carlo.lognormal_params(expected_cagr, volatility)
+
+    # Exact analytical geometric mean (median) equals expected_cagr
+    assert math.exp(mu_log) - 1.0 == pytest.approx(expected_cagr, abs=1e-12)
 
     rng = np.random.default_rng(12345)
     z = rng.standard_normal(50_000)
@@ -55,8 +58,10 @@ def test_lognormal_moments_match_expected_return_and_volatility() -> None:
     annual_returns = gross_factors - 1.0
 
     assert np.all(gross_factors > 0.0)
-    assert float(np.mean(annual_returns)) == pytest.approx(expected_return, abs=0.004)
+    assert float(np.median(annual_returns)) == pytest.approx(expected_cagr, abs=0.004)
     assert float(np.std(annual_returns)) == pytest.approx(volatility, abs=0.004)
+    # Implied arithmetic mean sits above geometric mean due to volatility
+    assert float(np.mean(annual_returns)) > expected_cagr + 0.005
 
 
 def test_zero_volatility_monte_carlo_matches_deterministic_across_scenarios() -> None:
@@ -501,4 +506,119 @@ def test_monte_carlo_500_sims_60_year_runtime_is_under_two_seconds() -> None:
     assert req_mc is not None and req_mc > 0.0
     assert safe_yr_mc is not None
     assert elapsed < 2.0, f"500-sim 60-yr MC + solvers took {elapsed:.2f}s (must be < 2.0s)"
+
+
+def test_zero_volatility_monte_carlo_matches_deterministic_for_tax_optimal_strategy() -> None:
+    plan = replace(
+        _mc_plan(
+            start_year=2026,
+            retirement_year=2028,
+            end_year=2035,
+            num_simulations=20,
+            people=(
+                models.Person(
+                    id="p1",
+                    name="US",
+                    base_income=100_000.0,
+                    base_income_currency="USD",
+                    annual_expense_pre_retirement=40_000.0,
+                    annual_expense_post_retirement=220_000.0,
+                    annual_expense_currency="USD",
+                    income_growth=0.02,
+                    tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                    accounts=(
+                        models.Account(
+                            id="a1",
+                            name="US Brokerage",
+                            balance=800_000.0,
+                            cost_basis=200_000.0,
+                            currency="USD",
+                            return_rate_pre_retirement=0.06,
+                            return_rate_post_retirement=0.04,
+                            volatility_pre_retirement=0.0,
+                            volatility_post_retirement=0.0,
+                        ),
+                    ),
+                ),
+                models.Person(
+                    id="p2",
+                    name="HK",
+                    base_income=60_000.0,
+                    base_income_currency="USD",
+                    annual_expense_pre_retirement=30_000.0,
+                    annual_expense_post_retirement=50_000.0,
+                    annual_expense_currency="USD",
+                    income_growth=0.02,
+                    tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                    accounts=(
+                        models.Account(
+                            id="a2",
+                            name="HK Brokerage",
+                            balance=300_000.0,
+                            cost_basis=100_000.0,
+                            currency="USD",
+                            return_rate_pre_retirement=0.06,
+                            return_rate_post_retirement=0.04,
+                            volatility_pre_retirement=0.0,
+                            volatility_post_retirement=0.0,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+
+    det = calculator.project_retirement(plan)
+    mc = monte_carlo.run_monte_carlo(plan)
+
+    for idx, yr in enumerate(det.yearly_results):
+        assert mc.percentile_50[idx] == pytest.approx(yr.portfolio, rel=1e-6, abs=1e-6)
+
+    det_req = calculator.minimum_required_portfolio_at_retirement(plan)
+    mc_req = monte_carlo.minimum_required_portfolio_at_retirement_mc(plan)
+    assert mc_req == pytest.approx(det_req, rel=1e-4)
+    assert monte_carlo.minimum_safe_retirement_year_mc(plan) == calculator.minimum_safe_retirement_year(plan)
+
+
+def test_monte_carlo_median_aligns_with_deterministic_under_geometric_mean() -> None:
+    plan = _mc_plan(
+        start_year=2026,
+        retirement_year=2046,
+        end_year=2046,
+        inflation_rate=0.0,
+        num_simulations=2_000,
+        seed=42,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="VT",
+                        balance=100_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.07,
+                        volatility_pre_retirement=0.15,
+                        volatility_post_retirement=0.15,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    det_end = calculator.project_retirement(plan).yearly_results[-1].portfolio
+    mc_median_end = monte_carlo.run_monte_carlo(plan).percentile_50[-1]
+    assert mc_median_end == pytest.approx(det_end, rel=0.05)
+
 

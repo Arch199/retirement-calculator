@@ -159,3 +159,22 @@ def test_app_single_year_horizon_and_add_remove_person() -> None:
     at.button(key=f"g0_del_person_{second_person_id}").click().run()
     assert not at.exception
     assert len(at.session_state["plan"].people) == 1
+
+
+def test_app_retirement_withdrawal_strategy_and_tooltips() -> None:
+    at = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+    assert not at.exception
+
+    # Cost basis field must have an explanatory tooltip
+    cost_basis_input = at.text_input(key="g0_a_account-1_cost_basis")
+    assert cost_basis_input.help and "cost" in cost_basis_input.help.lower()
+
+    # Post-retirement withdrawal strategy selector defaults to PER_PERSON and switches cleanly
+    selector = at.selectbox(key="g0_withdrawal_strategy")
+    assert "post-retirement" in (selector.label + " " + (selector.help or "")).lower()
+    assert at.session_state["plan"].retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.PER_PERSON
+
+    selector.set_value("Tax-optimal (shared household)").run()
+    assert not at.exception
+    assert at.session_state["plan"].retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.TAX_OPTIMAL
+

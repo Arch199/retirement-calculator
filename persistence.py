@@ -18,6 +18,7 @@ def plan_to_dict(plan: models.RetirementPlan) -> dict[str, Any]:
         },
         "display_currency": plan.display_currency,
         "display_units": plan.display_units.value,
+        "retirement_withdrawal_strategy": plan.retirement_withdrawal_strategy.value,
         "currencies": dict(plan.currencies),
         "monte_carlo": {
             "enabled": plan.monte_carlo.enabled,
@@ -75,6 +76,14 @@ def _parse_display_units(raw_value: Any) -> models.DisplayUnits:
         if text == unit.value:
             return unit
     return constants.DEFAULT_DISPLAY_UNITS
+
+
+def _parse_withdrawal_strategy(raw_value: Any) -> models.RetirementWithdrawalStrategy:
+    text = str(raw_value or "")
+    for strategy in models.RetirementWithdrawalStrategy:
+        if text == strategy.value:
+            return strategy
+    return constants.DEFAULT_RETIREMENT_WITHDRAWAL_STRATEGY
 
 
 def _migrate_v1_dict(data: dict[str, Any]) -> dict[str, Any]:
@@ -239,6 +248,7 @@ def _migrate_v1_dict(data: dict[str, Any]) -> dict[str, Any]:
         },
         "display_currency": display_currency,
         "display_units": constants.DEFAULT_DISPLAY_UNITS.value,
+        "retirement_withdrawal_strategy": constants.DEFAULT_RETIREMENT_WITHDRAWAL_STRATEGY.value,
         "currencies": raw_currencies,
         "monte_carlo": {
             "enabled": False,
@@ -327,6 +337,7 @@ def _parse_v2_dict(data: dict[str, Any]) -> models.RetirementPlan:
         currencies=currencies,
         people=tuple(people),
         monte_carlo=monte_carlo,
+        retirement_withdrawal_strategy=_parse_withdrawal_strategy(data.get("retirement_withdrawal_strategy")),
     )
 
 

@@ -339,6 +339,34 @@ def main() -> None:
         )
         inflation_rate = inflation_pct / 100.0
 
+        strategy_options = [
+            "Per-person (own accounts first)",
+            "Tax-optimal (shared household)",
+        ]
+        strategy_choice = str(
+            st.selectbox(
+                "Post-retirement withdrawal strategy",
+                strategy_options,
+                index=(
+                    0
+                    if plan.retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.PER_PERSON
+                    else 1
+                ),
+                key=f"g{gen}_withdrawal_strategy",
+                help=(
+                    "Applies to post-retirement withdrawals only (does not affect pre-retirement accumulation). "
+                    "'Per-person' draws from each person's own accounts first and spills over only if empty. "
+                    "'Tax-optimal' pools household retirement spending and draws from expiring 0% capital-gains "
+                    "brackets first, then permanent 0%-CGT accounts (e.g. HK), then lowest marginal CGT rate."
+                ),
+            )
+        )
+        withdrawal_strategy = (
+            models.RetirementWithdrawalStrategy.PER_PERSON
+            if strategy_choice == strategy_options[0]
+            else models.RetirementWithdrawalStrategy.TAX_OPTIMAL
+        )
+
         st.divider()
         st.header("Display")
         display_currency_idx = currencies.index(plan.display_currency) if plan.display_currency in currencies else 0
@@ -576,6 +604,11 @@ def main() -> None:
                         "Cost basis",
                         acc.cost_basis,
                         key=f"g{gen}_a_{acc.id}_cost_basis",
+                        help_text=(
+                            "Original purchase cost (principal) of holdings in this account in its native currency. "
+                            "Only gains above cost basis are subject to capital gains tax on withdrawal; set equal "
+                            "to Balance if unsure."
+                        ),
                         error_context=acc_ctx,
                         parse_errors=parse_errors,
                     )
@@ -613,7 +646,11 @@ def main() -> None:
                             step=0.5,
                             format="%.2f",
                             key=f"g{gen}_a_{acc.id}_ret_pre_pct",
-                            help="Nominal expected annual return before retirement.",
+                            help=(
+                                "Expected nominal compound annual total return (geometric mean / CAGR, "
+                                "including reinvested dividends net of any dividend tax/withholding drag) "
+                                "before retirement."
+                            ),
                         )
                     )
                     ret_post_pct = float(
@@ -625,7 +662,11 @@ def main() -> None:
                             step=0.5,
                             format="%.2f",
                             key=f"g{gen}_a_{acc.id}_ret_post_pct",
-                            help="Nominal expected annual return in retirement.",
+                            help=(
+                                "Expected nominal compound annual total return (geometric mean / CAGR, "
+                                "including reinvested dividends net of any dividend tax/withholding drag) "
+                                "in retirement."
+                            ),
                         )
                     )
                     if mc_enabled:
@@ -709,6 +750,7 @@ def main() -> None:
         currencies=new_currencies,
         people=tuple(updated_people),
         monte_carlo=monte_carlo_cfg,
+        retirement_withdrawal_strategy=withdrawal_strategy,
     )
 
     if pending_action is not None:
@@ -792,6 +834,7 @@ def main() -> None:
             currencies=current_plan.currencies,
             people=tuple(people_list),
             monte_carlo=current_plan.monte_carlo,
+            retirement_withdrawal_strategy=current_plan.retirement_withdrawal_strategy,
         )
         if bump_generation:
             st.session_state["plan_generation"] = gen + 1

@@ -820,3 +820,147 @@ def test_minimum_required_portfolio_zero_expenses_and_zero_accounts() -> None:
     )
     assert calculator.minimum_required_portfolio_at_retirement(no_accounts) is None
 
+
+def test_tax_optimal_withdrawal_harvests_us_zero_bracket_then_hk_and_only_affects_retirement() -> None:
+    per_person_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2027,
+        end_year=2027,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Person",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=200_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=500_000.0,
+                        cost_basis=250_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="HK Person",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="HK Brokerage",
+                        balance=500_000.0,
+                        cost_basis=250_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    tax_opt_plan = replace(
+        per_person_plan,
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+
+    res_pp = calculator.project_retirement(per_person_plan)
+    res_opt = calculator.project_retirement(tax_opt_plan)
+
+    # Pre-retirement year (2026) MUST be 100% identical — strategy only affects post-retirement!
+    assert res_opt.yearly_results[0] == res_pp.yearly_results[0]
+
+    # Retirement year (2027):
+    # Under PER_PERSON, US Person pays 15% LTCG tax on gains above $65,550.
+    assert res_pp.yearly_results[1].capital_gains_tax > 0.0
+
+    # Under TAX_OPTIMAL, US Person's 0% LTCG room ($65,550 gain) is harvested first, then HK covers the rest at 0% CGT!
+    yr1_opt = res_opt.yearly_results[1]
+    assert yr1_opt.capital_gains_tax == pytest.approx(0.0, abs=1e-7)
+    assert yr1_opt.gross_withdrawal == pytest.approx(200_000.0, abs=1e-7)
+    assert yr1_opt.portfolio > res_pp.yearly_results[1].portfolio
+    # Both US and HK accounts were drawn (US for 0% bracket harvesting, HK for the rest)
+    assert yr1_opt.balances_by_person["US Person"] < res_opt.yearly_results[0].balances_by_person["US Person"]
+    assert yr1_opt.balances_by_person["HK Person"] < res_opt.yearly_results[0].balances_by_person["HK Person"]
+
+
+def test_tax_optimal_withdrawal_prefers_lower_effective_marginal_tax_between_two_us_people() -> None:
+    base = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2026,
+        people=(
+            models.Person(
+                id="p1",
+                name="HighGain",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=350_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="HighGain Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=200_000.0,  # 80% gain ratio -> 12% eff tax in 15% bracket
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="LowGain",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="LowGain Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=800_000.0,  # 20% gain ratio -> 3% eff tax in 15% bracket
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    opt = replace(
+        base,
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+
+    res_pp = calculator.project_retirement(base)
+    res_opt = calculator.project_retirement(opt)
+
+    # Under TAX_OPTIMAL, both US people fill their 0% LTCG brackets ($65,550/0.8 = $81,937.50 for HighGain
+    # + $65,550/0.2 = $327,750 for LowGain -> total $409,687.50 tax-free capacity > $350,000 spending!)
+    assert res_pp.yearly_results[0].capital_gains_tax > 25_000.0
+    assert res_opt.yearly_results[0].capital_gains_tax == pytest.approx(0.0, abs=1e-6)
+
+

@@ -29,6 +29,11 @@ class DisplayUnits(str, Enum):
     NOMINAL = "nominal"
 
 
+class RetirementWithdrawalStrategy(str, Enum):
+    PER_PERSON = "per_person"
+    TAX_OPTIMAL = "tax_optimal"
+
+
 @dataclass(frozen=True)
 class Assumptions:
     inflation_rate: float
@@ -81,6 +86,7 @@ class RetirementPlan:
     currencies: dict[str, float]
     people: tuple[Person, ...]
     monte_carlo: MonteCarloConfig = field(default_factory=MonteCarloConfig)
+    retirement_withdrawal_strategy: RetirementWithdrawalStrategy = RetirementWithdrawalStrategy.PER_PERSON
 
 
 @dataclass(frozen=True)

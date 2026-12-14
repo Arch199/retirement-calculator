@@ -16,21 +16,24 @@ _DUST_EPS = 1e-12
 
 def lognormal_params(expected_return: float, volatility: float) -> tuple[float, float]:
     """
-    Convert arithmetic expected annual return r and annual volatility sigma into
-    log-return parameters (mu_log, sigma_log) such that:
-      E[exp(mu_log + sigma_log * Z)] = 1 + r
+    Convert expected compound annual return (geometric mean / CAGR) g and annual
+    return standard deviation sigma into log-return parameters (mu_log, sigma_log)
+    such that:
+      Median[exp(mu_log + sigma_log * Z)] = 1 + g
       Std[exp(mu_log + sigma_log * Z)] = sigma
     for Z ~ N(0, 1).
     """
-    gross_mean = 1.0 + float(expected_return)
-    if gross_mean <= 0.0:
+    gross_median = 1.0 + float(expected_return)
+    if gross_median <= 0.0:
         raise ValueError(f"Expected return must be greater than -100% (got {expected_return}).")
+    mu_log = math.log(gross_median)
     vol = max(0.0, float(volatility))
     if vol <= 0.0:
-        return math.log(gross_mean), 0.0
-    sigma_sq = math.log(1.0 + (vol * vol) / (gross_mean * gross_mean))
-    sigma_log = math.sqrt(sigma_sq)
-    mu_log = math.log(gross_mean) - 0.5 * sigma_sq
+        return mu_log, 0.0
+    k = (vol * vol) / (gross_median * gross_median)
+    # Var[exp(mu + sigma_log * Z)] = gross_median^2 * x * (x - 1) = vol^2, where x = exp(sigma_log^2)
+    x = 0.5 * (1.0 + math.sqrt(1.0 + 4.0 * k))
+    sigma_log = math.sqrt(math.log(x))
     return mu_log, sigma_log
 
 
@@ -430,6 +433,248 @@ def _step_accumulation_year_vec(
             first_depletion_idx[depleted_now] = year_index
 
 
+def _person_totals_and_gain_ratios_vec(
+    person_balances: list[list[np.ndarray]],
+    person_bases: list[list[np.ndarray]],
+    num_sims: int,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    totals: list[np.ndarray] = []
+    gain_ratios: list[np.ndarray] = []
+    for balances, bases in zip(person_balances, person_bases):
+        if not balances:
+            totals.append(np.zeros(num_sims, dtype=np.float64))
+            gain_ratios.append(np.zeros(num_sims, dtype=np.float64))
+        elif len(balances) == 1:
+            bal = balances[0]
+            bas = bases[0]
+            totals.append(bal)
+            gain_ratios.append(np.clip((bal - bas) / np.maximum(bal, _DUST_EPS), 0.0, 1.0))
+        else:
+            bal = np.zeros(num_sims, dtype=np.float64)
+            bas = np.zeros(num_sims, dtype=np.float64)
+            for b, c in zip(balances, bases):
+                bal += b
+                bas += c
+            totals.append(bal)
+            gain_ratios.append(np.clip((bal - bas) / np.maximum(bal, _DUST_EPS), 0.0, 1.0))
+    return totals, gain_ratios
+
+
+def _active_bracket_info_vec(
+    total_bal: np.ndarray,
+    gain_ratio: np.ndarray,
+    ytd_gains: np.ndarray,
+    schedule: tuple[tuple[float | None, float], ...],
+) -> tuple[np.ndarray, np.ndarray]:
+    num_sims = total_bal.shape[0]
+    eff_rate = np.full(num_sims, float("inf"), dtype=np.float64)
+    max_net = np.zeros(num_sims, dtype=np.float64)
+
+    has_bal = total_bal > _DUST_EPS
+    if not np.any(has_bal):
+        return eff_rate, max_net
+
+    zero_gain = has_bal & (gain_ratio <= _DUST_EPS)
+    if np.any(zero_gain):
+        eff_rate[zero_gain] = 0.0
+        max_net[zero_gain] = total_bal[zero_gain]
+
+    pending = has_bal & (~zero_gain)
+    safe_gr = np.where(gain_ratio > _DUST_EPS, gain_ratio, 1.0)
+    for upper_g, rate in schedule:
+        if not np.any(pending):
+            break
+        if upper_g is None:
+            er = gain_ratio * float(rate)
+            eff_rate = np.where(pending, er, eff_rate)
+            max_net = np.where(pending, float("inf"), max_net)
+            pending = np.zeros(num_sims, dtype=bool)
+            break
+        upper = float(upper_g)
+        in_bracket = pending & (ytd_gains < upper - _DUST_EPS)
+        if np.any(in_bracket):
+            er = gain_ratio * float(rate)
+            avail_gain = np.maximum(0.0, upper - ytd_gains)
+            mn = (avail_gain / safe_gr) * (1.0 - er)
+            eff_rate = np.where(in_bracket, er, eff_rate)
+            max_net = np.where(in_bracket, mn, max_net)
+            pending = pending & (~in_bracket)
+
+    if np.any(pending):
+        last_rate = float(schedule[-1][1])
+        eff_rate = np.where(pending, gain_ratio * last_rate, eff_rate)
+        max_net = np.where(pending, float("inf"), max_net)
+
+    return eff_rate, max_net
+
+
+def _withdraw_tax_optimal_vec(
+    person_balances: list[list[np.ndarray]],
+    person_bases: list[list[np.ndarray]],
+    ytd_gains_by_person: list[np.ndarray],
+    total_need_scalar: float,
+    schedules: list[tuple[tuple[float | None, float], ...]],
+) -> np.ndarray:
+    num_sims = ytd_gains_by_person[0].shape[0]
+    if total_need_scalar <= _DUST_EPS:
+        return np.zeros(num_sims, dtype=np.float64)
+
+    num_people = len(person_balances)
+    if num_people == 1:
+        return _withdraw_from_person_vec(
+            person_balances[0],
+            person_bases[0],
+            ytd_gains_by_person[0],
+            total_need_scalar,
+            schedules[0],
+        )
+
+    unmet = np.full(num_sims, total_need_scalar, dtype=np.float64)
+
+    # Tier 1: Fill expiring 0% capital-gains brackets first.
+    totals, gain_ratios = _person_totals_and_gain_ratios_vec(person_balances, person_bases, num_sims)
+    tier1_caps: list[np.ndarray | None] = [None] * num_people
+    sum_t1 = np.zeros(num_sims, dtype=np.float64)
+    for p_idx in range(num_people):
+        sched = schedules[p_idx]
+        if sched[0][1] != 0.0 or sched[0][0] is None:
+            continue
+        upper0 = float(sched[0][0])
+        bal = totals[p_idx]
+        gr = gain_ratios[p_idx]
+        ytd = ytd_gains_by_person[p_idx]
+        elig = (bal > _DUST_EPS) & (gr > _DUST_EPS) & (ytd < upper0 - _DUST_EPS)
+        if np.any(elig):
+            cap = np.where(
+                elig,
+                np.minimum(bal, np.maximum(0.0, upper0 - ytd) / np.maximum(gr, _DUST_EPS)),
+                0.0,
+            )
+            tier1_caps[p_idx] = cap
+            sum_t1 += cap
+
+    active_t1 = (unmet > _DUST_EPS) & (sum_t1 > _DUST_EPS)
+    if np.any(active_t1):
+        covered_t1 = np.zeros(num_sims, dtype=np.float64)
+        safe_sum_t1 = np.maximum(sum_t1, _DUST_EPS)
+        for p_idx, cap in enumerate(tier1_caps):
+            if cap is None:
+                continue
+            alloc = np.where(
+                active_t1 & (cap > _DUST_EPS),
+                np.where(sum_t1 <= unmet + _DUST_EPS, cap, unmet * (cap / safe_sum_t1)),
+                0.0,
+            )
+            if np.any(alloc > _DUST_EPS):
+                left = _withdraw_from_person_vec(
+                    person_balances[p_idx],
+                    person_bases[p_idx],
+                    ytd_gains_by_person[p_idx],
+                    alloc,
+                    schedules[p_idx],
+                )
+                covered_t1 += np.maximum(0.0, alloc - left)
+        unmet = np.maximum(0.0, unmet - covered_t1)
+
+    # Tier 2: Draw from permanent 0% CGT regimes or zero-gain accounts.
+    if np.any(unmet > _DUST_EPS):
+        totals, gain_ratios = _person_totals_and_gain_ratios_vec(person_balances, person_bases, num_sims)
+        tier2_bals: list[np.ndarray | None] = [None] * num_people
+        sum_t2 = np.zeros(num_sims, dtype=np.float64)
+        for p_idx in range(num_people):
+            bal = totals[p_idx]
+            if not np.any(bal > _DUST_EPS):
+                continue
+            if schedules[p_idx] == ((None, 0.0),):
+                elig_bal = np.where(bal > _DUST_EPS, bal, 0.0)
+            else:
+                elig_bal = np.where((bal > _DUST_EPS) & (gain_ratios[p_idx] <= _DUST_EPS), bal, 0.0)
+            if np.any(elig_bal > _DUST_EPS):
+                tier2_bals[p_idx] = elig_bal
+                sum_t2 += elig_bal
+
+        active_t2 = (unmet > _DUST_EPS) & (sum_t2 > _DUST_EPS)
+        if np.any(active_t2):
+            covered_t2 = np.zeros(num_sims, dtype=np.float64)
+            safe_sum_t2 = np.maximum(sum_t2, _DUST_EPS)
+            for p_idx, elig_bal in enumerate(tier2_bals):
+                if elig_bal is None:
+                    continue
+                alloc = np.where(
+                    active_t2 & (elig_bal > _DUST_EPS),
+                    np.where(sum_t2 <= unmet + _DUST_EPS, elig_bal, unmet * (elig_bal / safe_sum_t2)),
+                    0.0,
+                )
+                if np.any(alloc > _DUST_EPS):
+                    left = _withdraw_from_person_vec(
+                        person_balances[p_idx],
+                        person_bases[p_idx],
+                        ytd_gains_by_person[p_idx],
+                        alloc,
+                        schedules[p_idx],
+                    )
+                    covered_t2 += np.maximum(0.0, alloc - left)
+            unmet = np.maximum(0.0, unmet - covered_t2)
+
+    # Tier 3: Draw from remaining accounts in ascending order of effective marginal CGT rate.
+    while np.any(unmet > _DUST_EPS):
+        totals, gain_ratios = _person_totals_and_gain_ratios_vec(person_balances, person_bases, num_sims)
+        total_rem = np.zeros(num_sims, dtype=np.float64)
+        for bal in totals:
+            total_rem += bal
+
+        active = (unmet > _DUST_EPS) & (total_rem > _DUST_EPS)
+        if not np.any(active):
+            break
+
+        eff_rates: list[np.ndarray] = []
+        max_nets: list[np.ndarray] = []
+        for p_idx in range(num_people):
+            er, mn = _active_bracket_info_vec(
+                totals[p_idx], gain_ratios[p_idx], ytd_gains_by_person[p_idx], schedules[p_idx]
+            )
+            eff_rates.append(er)
+            max_nets.append(mn)
+
+        min_eff = eff_rates[0]
+        for p_idx in range(1, num_people):
+            min_eff = np.minimum(min_eff, eff_rates[p_idx])
+
+        chosen_masks: list[np.ndarray] = []
+        chosen_bal_sum = np.zeros(num_sims, dtype=np.float64)
+        for p_idx in range(num_people):
+            mask = active & (totals[p_idx] > _DUST_EPS) & (eff_rates[p_idx] <= min_eff + 1e-9)
+            chosen_masks.append(mask)
+            chosen_bal_sum += np.where(mask, totals[p_idx], 0.0)
+
+        safe_chosen_sum = np.maximum(chosen_bal_sum, _DUST_EPS)
+        covered_now = np.zeros(num_sims, dtype=np.float64)
+        for p_idx in range(num_people):
+            mask = chosen_masks[p_idx]
+            if not np.any(mask):
+                continue
+            alloc = np.where(
+                mask,
+                np.minimum(unmet * (totals[p_idx] / safe_chosen_sum), max_nets[p_idx]),
+                0.0,
+            )
+            if np.any(alloc > _DUST_EPS):
+                left = _withdraw_from_person_vec(
+                    person_balances[p_idx],
+                    person_bases[p_idx],
+                    ytd_gains_by_person[p_idx],
+                    alloc,
+                    schedules[p_idx],
+                )
+                covered_now += np.maximum(0.0, alloc - left)
+
+        if not np.any(covered_now > _DUST_EPS):
+            break
+        unmet = np.maximum(0.0, unmet - covered_now)
+
+    return unmet
+
+
 def _step_retirement_year_vec(
     plan: models.RetirementPlan,
     person_balances: list[list[np.ndarray]],
@@ -457,6 +702,7 @@ def _step_retirement_year_vec(
         / 12.0
         for person in plan.people
     ]
+    total_monthly_need = float(sum(float(n) for n in monthly_needs))
     schedules = [
         taxes.effective_capital_gains_schedule_usd(
             ordinary_income_usd=0.0,
@@ -467,15 +713,27 @@ def _step_retirement_year_vec(
         for person in plan.people
     ]
 
+    use_tax_optimal = (
+        plan.retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.TAX_OPTIMAL
+    )
     year_shortfall = np.zeros(num_sims, dtype=np.float64)
     for month in range(12):
-        unmet = _withdraw_with_spillover_vec(
-            person_balances=person_balances,
-            person_bases=person_bases,
-            ytd_gains_by_person=ytd_gains_by_person,
-            needs_by_person=monthly_needs,
-            schedules=schedules,
-        )
+        if use_tax_optimal:
+            unmet = _withdraw_tax_optimal_vec(
+                person_balances=person_balances,
+                person_bases=person_bases,
+                ytd_gains_by_person=ytd_gains_by_person,
+                total_need_scalar=total_monthly_need,
+                schedules=schedules,
+            )
+        else:
+            unmet = _withdraw_with_spillover_vec(
+                person_balances=person_balances,
+                person_bases=person_bases,
+                ytd_gains_by_person=ytd_gains_by_person,
+                needs_by_person=monthly_needs,
+                schedules=schedules,
+            )
         if np.any(unmet > _EPS):
             year_shortfall += unmet
         for p_idx, person in enumerate(plan.people):

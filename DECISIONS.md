@@ -46,3 +46,17 @@
 
 ### Plan Persistence
 - Use a clean typed v2 JSON schema with a one-way migration loader so older v1 JSON plan files remain loadable.
+
+## 2026-12-14
+
+### Dividends
+- Keep expected return as a single total-return rate (including reinvested dividends, net of any dividend tax/withholding drag) rather than adding a separate dividend yield field.
+
+### Post-Retirement Withdrawal Strategy
+- Add a toggle/selector for post-retirement withdrawal allocation across people (`Per-person` vs. `Tax-optimal`), making it explicit in the UI that this setting applies **only** to post-retirement withdrawals (not pre-retirement accumulation).
+
+### Return Rate Mean Convention
+- Treat expected return inputs as the **geometric mean (CAGR)** rather than the arithmetic mean, so deterministic compounding and Monte Carlo median growth use the same convention.
+
+### UI Clarity
+- Add a tooltip explaining the `Cost basis` field on accounts.

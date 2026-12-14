@@ -16,6 +16,7 @@ def test_default_plan_is_valid_and_coherent() -> None:
     assert models.validate_plan(plan) == []
     assert plan.display_currency == "HKD"
     assert plan.display_units is models.DisplayUnits.REAL
+    assert plan.retirement_withdrawal_strategy is models.RetirementWithdrawalStrategy.PER_PERSON
     assert plan.assumptions.start_year <= plan.assumptions.retirement_year <= plan.assumptions.end_year
     assert len(plan.people) == 1
     person = plan.people[0]
@@ -83,11 +84,13 @@ def test_v2_json_round_trip_preserves_all_fields() -> None:
             target_success_rate=0.85,
             seed=123,
         ),
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
     )
 
     raw = persistence.plan_to_json(plan)
     parsed_dict = json.loads(raw)
     assert parsed_dict["schema_version"] == constants.SCHEMA_VERSION
+    assert parsed_dict["retirement_withdrawal_strategy"] == "tax_optimal"
 
     loaded, migrated = persistence.load_plan_json(raw)
     assert migrated is False
