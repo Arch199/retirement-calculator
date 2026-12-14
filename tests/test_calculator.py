@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import time
 
 import pytest
 
 import calculator
+import constants
 import models
 
 
@@ -964,3 +966,624 @@ def test_tax_optimal_withdrawal_prefers_lower_effective_marginal_tax_between_two
     assert res_opt.yearly_results[0].capital_gains_tax == pytest.approx(0.0, abs=1e-6)
 
 
+def test_max_post_retirement_expenses_analytical_zero_return() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2030,
+        inflation_rate=0.0,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=1_000_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.maximum_post_retirement_expenses_by_retirement_year(plan)
+
+    assert res.display_currency == "USD"
+    assert res.start_year == 2026
+    assert res.retirement_years == (2026, 2027, 2028, 2029, 2030)
+    assert res.configured_annual_expense_real == pytest.approx(100_000.0)
+    assert res.target_success_rate is None
+    expected = [200_000.0, 250_000.0, 1_000_000.0 / 3.0, 500_000.0, 1_000_000.0]
+    for actual, exp_val in zip(res.max_annual_expenses_real, expected):
+        assert actual is not None
+        assert actual == pytest.approx(exp_val, rel=1e-5)
+
+
+def test_max_post_retirement_expenses_real_vs_nominal_dataframe() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2032,
+        inflation_rate=0.03,
+        people=(
+            models.Person(
+                id="p1",
+                name="Primary",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=50_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=500_000.0,
+                        cost_basis=500_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.05,
+                        return_rate_post_retirement=0.04,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.maximum_post_retirement_expenses_by_retirement_year(plan)
+    df_real = res.to_dataframe(models.DisplayUnits.REAL)
+    df_nom = res.to_dataframe(models.DisplayUnits.NOMINAL)
+
+    assert list(df_real.columns) == ["Retirement year", "Max annual expense", "Configured annual expense"]
+    assert list(df_real["Retirement year"]) == list(range(2026, 2033))
+    for idx, yr in enumerate(range(2026, 2033)):
+        factor = 1.03 ** (yr - 2026)
+        assert df_nom.iloc[idx]["Max annual expense"] == pytest.approx(
+            df_real.iloc[idx]["Max annual expense"] * factor, rel=1e-9
+        )
+        assert df_nom.iloc[idx]["Configured annual expense"] == pytest.approx(
+            df_real.iloc[idx]["Configured annual expense"] * factor, rel=1e-9
+        )
+
+
+def test_max_post_retirement_expenses_matches_projection_and_safe_year() -> None:
+    plan = _make_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2038,
+        inflation_rate=0.03,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Saver",
+                base_income=120_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=50_000.0,
+                annual_expense_post_retirement=80_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=250_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = calculator.maximum_post_retirement_expenses_by_retirement_year(plan)
+    for yr, max_exp in zip(res.retirement_years, res.max_annual_expenses_real):
+        assert max_exp is not None and max_exp > 0.0
+        surv_plan = replace(
+            plan,
+            assumptions=replace(plan.assumptions, retirement_year=yr),
+            people=(replace(plan.people[0], annual_expense_post_retirement=max_exp * (1.0 - 1e-4)),),
+        )
+        fail_plan = replace(
+            plan,
+            assumptions=replace(plan.assumptions, retirement_year=yr),
+            people=(replace(plan.people[0], annual_expense_post_retirement=max_exp * 1.001),),
+        )
+        assert calculator.project_retirement(surv_plan).year_money_runs_out is None
+        assert calculator.project_retirement(fail_plan).year_money_runs_out is not None
+
+    safe_from_curve = next(
+        (
+            yr
+            for yr, exp in zip(res.retirement_years, res.max_annual_expenses_real)
+            if exp is not None and exp >= res.configured_annual_expense_real - 1e-4
+        ),
+        None,
+    )
+    assert safe_from_curve == calculator.minimum_safe_retirement_year(plan)
+
+
+def test_max_post_retirement_expenses_multi_person_proportional_equal_fallback_and_tax_optimal() -> None:
+    mixed_ccy_plan = _make_plan(
+        currencies={"USD": 1.0, "HKD": 0.1},
+        people=(
+            models.Person(
+                id="p1",
+                name="P1",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(),
+            ),
+            models.Person(
+                id="p2",
+                name="P2",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=3_000.0,
+                annual_expense_currency="HKD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(),
+            ),
+        ),
+    )
+    assert calculator.post_retirement_expense_shares(mixed_ccy_plan) == pytest.approx((0.25, 0.75))
+
+    zero_exp_plan = replace(
+        mixed_ccy_plan,
+        people=(
+            replace(mixed_ccy_plan.people[0], annual_expense_post_retirement=0.0),
+            replace(mixed_ccy_plan.people[1], annual_expense_post_retirement=0.0),
+        ),
+    )
+    assert calculator.post_retirement_expense_shares(zero_exp_plan) == pytest.approx((0.5, 0.5))
+
+    pp_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2028,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Person",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=100_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=500_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.04,
+                        return_rate_post_retirement=0.04,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="HK Person",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=0.0,
+                annual_expense_post_retirement=0.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="HK Brokerage",
+                        balance=500_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.04,
+                        return_rate_post_retirement=0.04,
+                    ),
+                ),
+            ),
+        ),
+    )
+    opt_plan = replace(pp_plan, retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL)
+
+    res_pp = calculator.maximum_post_retirement_expenses_by_retirement_year(pp_plan)
+    res_opt = calculator.maximum_post_retirement_expenses_by_retirement_year(opt_plan)
+    for yr, e_pp, e_opt in zip(
+        res_pp.retirement_years,
+        res_pp.max_annual_expenses_real,
+        res_opt.max_annual_expenses_real,
+    ):
+        assert e_pp is not None and e_opt is not None
+        if yr < 2028:
+            assert e_opt > e_pp
+        else:
+            # On 1-year total liquidation (2028), both accounts are 100% drained in the same year;
+            # TAX_OPTIMAL drains HK in months 0-5 so US accrues 6 months of extra taxable gains.
+            assert e_opt == pytest.approx(e_pp, rel=1e-3)
+
+
+def test_max_post_retirement_expenses_accumulation_depletion_zero_balance_and_single_year() -> None:
+    depleting_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2030,
+        people=(
+            models.Person(
+                id="p1",
+                name="Deficit",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=30_000.0,
+                annual_expense_post_retirement=10_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=50_000.0,
+                        cost_basis=50_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.0,
+                        return_rate_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+    dep_res = calculator.maximum_post_retirement_expenses_by_retirement_year(depleting_plan)
+    assert dep_res.max_annual_expenses_real[0] == pytest.approx(10_000.0, rel=1e-5)
+    assert dep_res.max_annual_expenses_real[1] == pytest.approx(5_000.0, rel=1e-5)
+    assert dep_res.max_annual_expenses_real[2:] == (None, None, None)
+
+    dep_df = dep_res.to_dataframe()
+    assert dep_df["Max annual expense"].dtype.kind == "f"
+    assert dep_df["Max annual expense"].isna().tolist() == [False, False, True, True, True]
+
+    zero_bal_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2028,
+        people=(
+            replace(
+                depleting_plan.people[0],
+                annual_expense_pre_retirement=0.0,
+                accounts=(replace(depleting_plan.people[0].accounts[0], balance=0.0, cost_basis=0.0),),
+            ),
+        ),
+    )
+    assert calculator.maximum_post_retirement_expenses_by_retirement_year(zero_bal_plan).max_annual_expenses_real == (
+        0.0,
+        0.0,
+        0.0,
+    )
+
+    no_acc_plan = replace(zero_bal_plan, people=(replace(zero_bal_plan.people[0], accounts=()),))
+    assert calculator.maximum_post_retirement_expenses_by_retirement_year(no_acc_plan).max_annual_expenses_real == (
+        0.0,
+        0.0,
+        0.0,
+    )
+
+    single_year_plan = _make_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2026,
+        display_currency="HKD",
+        currencies={"USD": 1.0, "HKD": 0.125},
+        people=(
+            replace(
+                depleting_plan.people[0],
+                annual_expense_pre_retirement=0.0,
+                accounts=(replace(depleting_plan.people[0].accounts[0], balance=100_000.0, cost_basis=100_000.0),),
+            ),
+        ),
+    )
+    single_res = calculator.maximum_post_retirement_expenses_by_retirement_year(single_year_plan)
+    assert single_res.retirement_years == (2026,)
+    assert single_res.display_currency == "HKD"
+    assert single_res.max_annual_expenses_real[0] == pytest.approx(800_000.0, rel=1e-5)
+
+
+def test_max_post_retirement_expenses_deterministic_60_year_runtime_and_fast_path_equivalence() -> None:
+    hk_single = _make_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2031,
+        inflation_rate=0.03,
+        people=(
+            models.Person(
+                id="p1",
+                name="HK Single",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=120_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=600_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+    )
+    acc = hk_single.people[0].accounts[0]
+    hk_split = replace(
+        hk_single,
+        people=(
+            replace(
+                hk_single.people[0],
+                accounts=(
+                    replace(acc, id="a1", name="Acc 1", balance=500_000.0, cost_basis=300_000.0, contribution_percent=0.5),
+                    replace(acc, id="a2", name="Acc 2", balance=500_000.0, cost_basis=300_000.0, contribution_percent=0.5),
+                ),
+            ),
+        ),
+    )
+    res_fast = calculator.maximum_post_retirement_expenses_by_retirement_year(hk_single)
+    res_general = calculator.maximum_post_retirement_expenses_by_retirement_year(hk_split)
+    for e_fast, e_gen in zip(res_fast.max_annual_expenses_real, res_general.max_annual_expenses_real):
+        assert e_fast is not None and e_gen is not None
+        assert e_fast == pytest.approx(e_gen, rel=1e-5)
+
+    us_single = replace(
+        hk_single,
+        people=(
+            replace(
+                hk_single.people[0],
+                name="US Single",
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(replace(acc, cost_basis=400_000.0),),
+            ),
+        ),
+    )
+    us_split = replace(
+        us_single,
+        people=(
+            replace(
+                us_single.people[0],
+                accounts=(
+                    replace(acc, id="a1", name="Acc 1", balance=500_000.0, cost_basis=200_000.0, contribution_percent=0.5),
+                    replace(acc, id="a2", name="Acc 2", balance=500_000.0, cost_basis=200_000.0, contribution_percent=0.5),
+                ),
+            ),
+        ),
+    )
+    res_us_fast = calculator.maximum_post_retirement_expenses_by_retirement_year(us_single)
+    res_us_general = calculator.maximum_post_retirement_expenses_by_retirement_year(us_split)
+    for e_fast, e_gen in zip(res_us_fast.max_annual_expenses_real, res_us_general.max_annual_expenses_real):
+        assert e_fast is not None and e_gen is not None
+        assert e_fast == pytest.approx(e_gen, rel=1e-5)
+
+    us_hk_opt_single = models.RetirementPlan(
+        assumptions=models.Assumptions(
+            inflation_rate=0.03,
+            start_year=2026,
+            retirement_year=2028,
+            end_year=2031,
+        ),
+        display_currency="USD",
+        display_units=models.DisplayUnits.REAL,
+        currencies={"USD": 1.0, "HKD": 0.128, "AUD": 0.66},
+        people=(
+            models.Person(
+                id="p1",
+                name="US Partner",
+                base_income=120_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=50_000.0,
+                annual_expense_post_retirement=90_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=600_000.0,
+                        cost_basis=250_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="HK Partner",
+                base_income=80_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=35_000.0,
+                annual_expense_post_retirement=60_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="HK Brokerage",
+                        balance=400_000.0,
+                        cost_basis=200_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+    us_acc = us_hk_opt_single.people[0].accounts[0]
+    hk_acc = us_hk_opt_single.people[1].accounts[0]
+    us_hk_opt_split = replace(
+        us_hk_opt_single,
+        people=(
+            replace(
+                us_hk_opt_single.people[0],
+                accounts=(
+                    replace(us_acc, id="a1", name="US 1", balance=300_000.0, cost_basis=125_000.0, contribution_percent=0.5),
+                    replace(us_acc, id="a1b", name="US 2", balance=300_000.0, cost_basis=125_000.0, contribution_percent=0.5),
+                ),
+            ),
+            replace(
+                us_hk_opt_single.people[1],
+                accounts=(
+                    replace(hk_acc, id="a2", name="HK 1", balance=200_000.0, cost_basis=100_000.0, contribution_percent=0.5),
+                    replace(hk_acc, id="a2b", name="HK 2", balance=200_000.0, cost_basis=100_000.0, contribution_percent=0.5),
+                ),
+            ),
+        ),
+    )
+    res_opt_fast = calculator.maximum_post_retirement_expenses_by_retirement_year(us_hk_opt_single)
+    res_opt_general = calculator.maximum_post_retirement_expenses_by_retirement_year(us_hk_opt_split)
+    for e_fast, e_gen in zip(res_opt_fast.max_annual_expenses_real, res_opt_general.max_annual_expenses_real):
+        assert e_fast is not None and e_gen is not None
+        assert e_fast == pytest.approx(e_gen, rel=1e-5)
+
+    hk_default = constants.default_plan()
+    t0 = time.perf_counter()
+    res_hk = calculator.maximum_post_retirement_expenses_by_retirement_year(hk_default)
+    elapsed_hk = time.perf_counter() - t0
+    assert len(res_hk.retirement_years) == 61
+
+    us_ltcg = _make_plan(
+        start_year=2026,
+        retirement_year=2046,
+        end_year=2086,
+        inflation_rate=0.03,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=120_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=50_000.0,
+                annual_expense_post_retirement=90_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=500_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+    )
+    t1 = time.perf_counter()
+    res_us = calculator.maximum_post_retirement_expenses_by_retirement_year(us_ltcg)
+    elapsed_us = time.perf_counter() - t1
+    assert len(res_us.retirement_years) == 61
+
+    us_hk_tax_optimal = models.RetirementPlan(
+        assumptions=models.Assumptions(
+            inflation_rate=0.03,
+            start_year=2026,
+            retirement_year=2046,
+            end_year=2086,
+        ),
+        display_currency="USD",
+        display_units=models.DisplayUnits.REAL,
+        currencies={"USD": 1.0, "HKD": 0.128, "AUD": 0.66},
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=120_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=50_000.0,
+                annual_expense_post_retirement=90_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=600_000.0,
+                        cost_basis=250_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="HK Partner",
+                base_income=80_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=35_000.0,
+                annual_expense_post_retirement=60_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="HK Brokerage",
+                        balance=400_000.0,
+                        cost_basis=200_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                    ),
+                ),
+            ),
+        ),
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+    t2 = time.perf_counter()
+    res_opt = calculator.maximum_post_retirement_expenses_by_retirement_year(us_hk_tax_optimal)
+    elapsed_opt = time.perf_counter() - t2
+    assert len(res_opt.retirement_years) == 61
+
+    print(
+        f"\n[Det 61-yr runtimes] HK={elapsed_hk:.4f}s, "
+        f"US_LTCG={elapsed_us:.4f}s, US_HK_TAX_OPTIMAL={elapsed_opt:.4f}s"
+    )
+    assert elapsed_hk < 0.05, f"61-yr det HK max-expense sweep took {elapsed_hk:.4f}s (must be < 0.05s)"
+    assert elapsed_us < 0.30, f"61-yr det US LTCG max-expense sweep took {elapsed_us:.4f}s (must be < 0.30s)"
+    assert elapsed_opt < 0.50, f"61-yr det US+HK TAX_OPTIMAL max-expense sweep took {elapsed_opt:.4f}s (must be < 0.50s)"

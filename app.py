@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 from typing import Any
 
@@ -147,6 +148,123 @@ def build_monte_carlo_chart(
     return alt.layer(band_outer, band_inner, median_line, det_line, rule).interactive()
 
 
+def build_max_expense_chart(
+    det_df: pd.DataFrame,
+    *,
+    currency: str,
+    retirement_year: int,
+    display_units: models.DisplayUnits = models.DisplayUnits.REAL,
+    mc_df: pd.DataFrame | None = None,
+    target_success_rate: float | None = None,
+) -> alt.LayerChart:
+    x_enc = alt.X(
+        "Retirement year:Q",
+        title="Retirement year",
+        axis=alt.Axis(format="d", tickMinStep=1),
+    )
+    y_title = f"Max annual expense ({currency})"
+    y_axis = alt.Axis(format=",.0f")
+    y_scale = alt.Scale(zero=False)
+    unit_label = "real" if display_units is models.DisplayUnits.REAL else "nominal"
+
+    layers: list[alt.Chart] = []
+    ref_df = mc_df if (mc_df is not None and not mc_df.empty) else det_df
+    det_valid = det_df.dropna(subset=["Max annual expense"])
+
+    if mc_df is not None:
+        mc_valid = mc_df.dropna(subset=["Max annual expense"])
+        merged_df = mc_valid.merge(
+            det_df[["Retirement year", "Max annual expense"]].rename(
+                columns={"Max annual expense": "Det max annual expense"}
+            ),
+            on="Retirement year",
+            how="left",
+        )
+        mc_label = (
+            f"Monte Carlo ({target_success_rate:.0%} success, {currency})"
+            if target_success_rate is not None
+            else f"Monte Carlo ({currency})"
+        )
+        det_line = alt.Chart(det_valid).mark_line(color="#E45756", strokeDash=[5, 4], strokeWidth=2.0).encode(
+            x=x_enc,
+            y=alt.Y("Max annual expense:Q", title=y_title, scale=y_scale, axis=y_axis),
+            tooltip=[
+                alt.Tooltip("Retirement year:Q", title="Retirement year", format="d"),
+                alt.Tooltip(
+                    "Max annual expense:Q",
+                    title=f"Deterministic ({currency}, {unit_label})",
+                    format=",.0f",
+                ),
+            ],
+        )
+        mc_line = alt.Chart(merged_df).mark_line(color="#1F4E79", strokeWidth=2.5, point=True).encode(
+            x=x_enc,
+            y=alt.Y("Max annual expense:Q", title=y_title, scale=y_scale, axis=y_axis),
+            tooltip=[
+                alt.Tooltip("Retirement year:Q", title="Retirement year", format="d"),
+                alt.Tooltip("Max annual expense:Q", title=mc_label, format=",.0f"),
+                alt.Tooltip("Det max annual expense:Q", title=f"Deterministic ({currency})", format=",.0f"),
+                alt.Tooltip("Configured annual expense:Q", title=f"Planned spending ({currency})", format=",.0f"),
+            ],
+        )
+        layers.extend([det_line, mc_line])
+    else:
+        det_line = alt.Chart(det_valid).mark_line(color="#1F4E79", strokeWidth=2.5, point=True).encode(
+            x=x_enc,
+            y=alt.Y("Max annual expense:Q", title=y_title, scale=y_scale, axis=y_axis),
+            tooltip=[
+                alt.Tooltip("Retirement year:Q", title="Retirement year", format="d"),
+                alt.Tooltip(
+                    "Max annual expense:Q",
+                    title=f"Max annual expense ({currency}, {unit_label})",
+                    format=",.0f",
+                ),
+                alt.Tooltip("Configured annual expense:Q", title=f"Planned spending ({currency})", format=",.0f"),
+            ],
+        )
+        layers.append(det_line)
+
+    plan_line = alt.Chart(ref_df).mark_line(color="#54A24B", strokeDash=[4, 4], strokeWidth=1.8).encode(
+        x=x_enc,
+        y=alt.Y("Configured annual expense:Q", title=y_title, scale=y_scale, axis=y_axis),
+        tooltip=[
+            alt.Tooltip("Retirement year:Q", title="Retirement year", format="d"),
+            alt.Tooltip("Configured annual expense:Q", title=f"Planned spending ({currency})", format=",.0f"),
+        ],
+    )
+    layers.append(plan_line)
+
+    if not ref_df.empty:
+        min_yr = int(ref_df["Retirement year"].min())
+        max_yr = int(ref_df["Retirement year"].max())
+        if min_yr <= retirement_year <= max_yr:
+            rule = (
+                alt.Chart(pd.DataFrame([{"Retirement year": retirement_year}]))
+                .mark_rule(strokeDash=[5, 4], color="#888888")
+                .encode(
+                    x="Retirement year:Q",
+                    tooltip=[alt.Tooltip("Retirement year:Q", title="Selected retirement year", format="d")],
+                )
+            )
+            layers.append(rule)
+
+    return alt.layer(*layers).interactive()
+
+
+def _units_invariant_cache_key(plan: models.RetirementPlan) -> str:
+    return persistence.plan_to_json(replace(plan, display_units=models.DisplayUnits.REAL))
+
+
+def _retirement_year_invariant_cache_key(plan: models.RetirementPlan) -> str:
+    return persistence.plan_to_json(
+        replace(
+            plan,
+            assumptions=replace(plan.assumptions, retirement_year=plan.assumptions.start_year),
+            display_units=models.DisplayUnits.REAL,
+        )
+    )
+
+
 @st.cache_data(show_spinner=False)
 def _cached_project_retirement(plan_json: str) -> models.ProjectionResult:
     plan = persistence.plan_from_json(plan_json)
@@ -154,10 +272,9 @@ def _cached_project_retirement(plan_json: str) -> models.ProjectionResult:
 
 
 @st.cache_data(show_spinner=False)
-def _cached_min_req_det(plan_json: str, display_units_value: str) -> float | None:
+def _cached_min_req_det_real(plan_json: str) -> float | None:
     plan = persistence.plan_from_json(plan_json)
-    units = models.DisplayUnits(display_units_value)
-    return calculator.minimum_required_portfolio_at_retirement(plan, units)
+    return calculator.minimum_required_portfolio_at_retirement(plan, models.DisplayUnits.REAL)
 
 
 @st.cache_data(show_spinner=False)
@@ -167,22 +284,33 @@ def _cached_safe_year_det(plan_json: str) -> int | None:
 
 
 @st.cache_data(show_spinner=False)
+def _cached_max_expenses_det(plan_json: str) -> models.MaxExpenseByRetirementYearResult:
+    plan = persistence.plan_from_json(plan_json)
+    return calculator.maximum_post_retirement_expenses_by_retirement_year(plan)
+
+
+@st.cache_data(show_spinner=False)
 def _cached_run_monte_carlo(plan_json: str) -> models.MonteCarloResult:
     plan = persistence.plan_from_json(plan_json)
     return monte_carlo.run_monte_carlo(plan)
 
 
 @st.cache_data(show_spinner=False)
-def _cached_min_req_mc(plan_json: str, display_units_value: str) -> float | None:
+def _cached_min_req_mc_real(plan_json: str) -> float | None:
     plan = persistence.plan_from_json(plan_json)
-    units = models.DisplayUnits(display_units_value)
-    return monte_carlo.minimum_required_portfolio_at_retirement_mc(plan, units)
+    return monte_carlo.minimum_required_portfolio_at_retirement_mc(plan, models.DisplayUnits.REAL)
 
 
 @st.cache_data(show_spinner=False)
 def _cached_safe_year_mc(plan_json: str) -> int | None:
     plan = persistence.plan_from_json(plan_json)
     return monte_carlo.minimum_safe_retirement_year_mc(plan)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_max_expenses_mc(plan_json: str) -> models.MaxExpenseByRetirementYearResult:
+    plan = persistence.plan_from_json(plan_json)
+    return monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(plan)
 
 
 def _money_text_input(
@@ -852,10 +980,11 @@ def main() -> None:
             st.error(err)
         return
 
-    plan_json = persistence.plan_to_json(current_plan)
+    units_key = _units_invariant_cache_key(current_plan)
+    ret_year_key = _retirement_year_invariant_cache_key(current_plan)
     holdings = calculator.account_summary(current_plan)
     starting_portfolio = sum(row.balance_display for row in holdings)
-    det_result = _cached_project_retirement(plan_json)
+    det_result = _cached_project_retirement(units_key)
     det_overall_df = det_result.to_dataframe(display_units)
 
     units_desc = (
@@ -866,8 +995,13 @@ def main() -> None:
     st.caption(f"All projected monetary outputs are in **{display_currency}** — **{units_desc}**.")
 
     if not current_plan.monte_carlo.enabled:
-        min_req = _cached_min_req_det(plan_json, display_units.value)
-        safe_year = _cached_safe_year_det(plan_json)
+        min_req_real = _cached_min_req_det_real(units_key)
+        if min_req_real is not None and display_units is models.DisplayUnits.NOMINAL:
+            ret_offset = current_plan.assumptions.retirement_year - current_plan.assumptions.start_year
+            min_req = min_req_real * ((1.0 + current_plan.assumptions.inflation_rate) ** ret_offset)
+        else:
+            min_req = min_req_real
+        safe_year = _cached_safe_year_det(ret_year_key)
         ending_balance = float(det_overall_df.iloc[-1]["Portfolio"])
 
         cols = st.columns(4)
@@ -913,10 +1047,15 @@ def main() -> None:
             hide_index=True,
         )
     else:
-        mc_result = _cached_run_monte_carlo(plan_json)
+        mc_result = _cached_run_monte_carlo(units_key)
         mc_df = mc_result.to_percentile_dataframe(display_units)
-        min_req_mc = _cached_min_req_mc(plan_json, display_units.value)
-        safe_year_mc = _cached_safe_year_mc(plan_json)
+        min_req_mc_real = _cached_min_req_mc_real(units_key)
+        if min_req_mc_real is not None and display_units is models.DisplayUnits.NOMINAL:
+            ret_offset = current_plan.assumptions.retirement_year - current_plan.assumptions.start_year
+            min_req_mc = min_req_mc_real * ((1.0 + current_plan.assumptions.inflation_rate) ** ret_offset)
+        else:
+            min_req_mc = min_req_mc_real
+        safe_year_mc = _cached_safe_year_mc(ret_year_key)
         median_end = float(mc_df.iloc[-1]["P50"])
 
         cols = st.columns(5)
@@ -959,6 +1098,106 @@ def main() -> None:
                 width="stretch",
                 hide_index=True,
             )
+
+    st.subheader("Maximum sustainable post-retirement expenses")
+    det_max_res = _cached_max_expenses_det(ret_year_key)
+    det_max_df = det_max_res.to_dataframe(display_units)
+
+    max_exp_units_label = (
+        f"today's ({start_year}) dollars"
+        if display_units is models.DisplayUnits.REAL
+        else "retirement-year nominal dollars"
+    )
+    if not current_plan.monte_carlo.enabled:
+        st.caption(
+            f"Maximum combined annual household post-retirement spending (in {max_exp_units_label}) "
+            f"that survives through {end_year} by retirement year. "
+            f"Dashed green line shows planned post-retirement spending; dashed gray line marks selected retirement year."
+        )
+    else:
+        st.caption(
+            f"Solid blue line shows maximum combined annual household post-retirement spending "
+            f"(in {max_exp_units_label}) achieving at least {current_plan.monte_carlo.target_success_rate:.0%} "
+            f"Monte Carlo success through {end_year}; dashed red line shows the deterministic baseline and "
+            f"dashed green line shows planned post-retirement spending."
+        )
+
+    if start_year == end_year:
+        range_start, range_end = start_year, end_year
+    else:
+        range_key = f"g{gen}_max_exp_year_range"
+        if range_key not in st.session_state:
+            st.session_state[range_key] = (start_year, end_year)
+        else:
+            prev_lo, prev_hi = st.session_state[range_key]
+            clamped_lo = min(end_year, max(start_year, int(prev_lo)))
+            clamped_hi = min(end_year, max(clamped_lo, int(prev_hi)))
+            st.session_state[range_key] = (clamped_lo, clamped_hi)
+        range_start, range_end = st.slider(
+            "Retirement year range",
+            min_value=start_year,
+            max_value=end_year,
+            step=1,
+            key=range_key,
+            help="Zoom into a retirement-year window (retiring near end year causes sustainable annual spending to spike sharply).",
+        )
+
+    det_max_filtered = det_max_df[
+        (det_max_df["Retirement year"] >= range_start) & (det_max_df["Retirement year"] <= range_end)
+    ]
+
+    if not current_plan.monte_carlo.enabled:
+        mc_max_filtered: pd.DataFrame | None = None
+        target_rate_for_chart: float | None = None
+        max_exp_table_df = det_max_filtered.rename(columns={"Configured annual expense": "Planned annual expense"})
+        has_any_feasible = bool(det_max_filtered["Max annual expense"].notna().any())
+    else:
+        mc_max_res = _cached_max_expenses_mc(ret_year_key)
+        mc_max_df = mc_max_res.to_dataframe(display_units)
+        mc_max_filtered = mc_max_df[
+            (mc_max_df["Retirement year"] >= range_start) & (mc_max_df["Retirement year"] <= range_end)
+        ]
+        target_rate_for_chart = current_plan.monte_carlo.target_success_rate
+        max_exp_table_df = mc_max_filtered.rename(
+            columns={
+                "Max annual expense": "Monte Carlo max annual expense",
+                "Configured annual expense": "Planned annual expense",
+            }
+        ).merge(
+            det_max_filtered[["Retirement year", "Max annual expense"]].rename(
+                columns={"Max annual expense": "Deterministic max annual expense"}
+            ),
+            on="Retirement year",
+            how="left",
+        )
+        has_any_feasible = bool(
+            mc_max_filtered["Max annual expense"].notna().any()
+            or det_max_filtered["Max annual expense"].notna().any()
+        )
+
+    if not has_any_feasible:
+        st.warning("No retirement year in the selected range survives pre-retirement accumulation.")
+    else:
+        max_exp_chart = build_max_expense_chart(
+            det_max_filtered,
+            currency=display_currency,
+            retirement_year=current_plan.assumptions.retirement_year,
+            display_units=display_units,
+            mc_df=mc_max_filtered,
+            target_success_rate=target_rate_for_chart,
+        )
+        st.altair_chart(max_exp_chart, width="stretch")
+
+    with st.expander("Maximum annual post-retirement expenses by retirement year"):
+        exp_money_cols = max_exp_table_df.select_dtypes(include="number").columns.difference(["Retirement year"])
+        st.dataframe(
+            max_exp_table_df.style.format(
+                {col: f"{display_currency} {{:,.0f}}" for col in exp_money_cols},
+                na_rep="Infeasible",
+            ),
+            width="stretch",
+            hide_index=True,
+        )
 
     st.subheader("Current holdings")
     if not holdings:

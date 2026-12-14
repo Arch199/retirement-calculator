@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import calculator
+import constants
 import models
 import monte_carlo
 
@@ -620,5 +621,405 @@ def test_monte_carlo_median_aligns_with_deterministic_under_geometric_mean() -> 
     det_end = calculator.project_retirement(plan).yearly_results[-1].portfolio
     mc_median_end = monte_carlo.run_monte_carlo(plan).percentile_50[-1]
     assert mc_median_end == pytest.approx(det_end, rel=0.05)
+
+
+def test_max_post_retirement_expenses_mc_zero_volatility_matches_deterministic() -> None:
+    base = _mc_plan(
+        start_year=2026,
+        retirement_year=2028,
+        end_year=2032,
+        num_simulations=20,
+        target_success_rate=0.90,
+        people=(
+            models.Person(
+                id="p1",
+                name="US",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=120_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.02,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="US Brokerage",
+                        balance=600_000.0,
+                        cost_basis=200_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.06,
+                        return_rate_post_retirement=0.04,
+                        volatility_pre_retirement=0.0,
+                        volatility_post_retirement=0.0,
+                    ),
+                ),
+            ),
+            models.Person(
+                id="p2",
+                name="HK",
+                base_income=60_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=30_000.0,
+                annual_expense_post_retirement=40_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.02,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a2",
+                        name="HK Brokerage",
+                        balance=300_000.0,
+                        cost_basis=100_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.06,
+                        return_rate_post_retirement=0.04,
+                        volatility_pre_retirement=0.0,
+                        volatility_post_retirement=0.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    for strategy in (
+        models.RetirementWithdrawalStrategy.PER_PERSON,
+        models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    ):
+        plan = replace(base, retirement_withdrawal_strategy=strategy)
+        det_res = calculator.maximum_post_retirement_expenses_by_retirement_year(plan)
+        mc_res = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(plan)
+        assert mc_res.target_success_rate == pytest.approx(0.90)
+        assert mc_res.retirement_years == det_res.retirement_years
+        for d_val, m_val in zip(det_res.max_annual_expenses_real, mc_res.max_annual_expenses_real):
+            assert d_val is not None and m_val is not None
+            assert m_val == pytest.approx(d_val, rel=1e-6)
+
+
+def test_max_post_retirement_expenses_mc_target_monotonicity_and_crn_consistency() -> None:
+    base = _mc_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2036,
+        inflation_rate=0.03,
+        num_simulations=200,
+        target_success_rate=0.80,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=80_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=90_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=800_000.0,
+                        cost_basis=300_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                        volatility_pre_retirement=0.15,
+                        volatility_post_retirement=0.10,
+                    ),
+                ),
+            ),
+        ),
+    )
+    p50 = replace(base, monte_carlo=replace(base.monte_carlo, target_success_rate=0.50))
+    p80 = base
+    p95 = replace(base, monte_carlo=replace(base.monte_carlo, target_success_rate=0.95))
+
+    res50 = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(p50)
+    res80 = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(p80)
+    res95 = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(p95)
+
+    for e50, e80, e95 in zip(
+        res50.max_annual_expenses_real,
+        res80.max_annual_expenses_real,
+        res95.max_annual_expenses_real,
+    ):
+        assert e50 is not None and e80 is not None and e95 is not None
+        assert e50 >= e80 - 1e-6
+        assert e80 >= e95 - 1e-6
+
+    for idx in (0, 4, len(res80.retirement_years) - 1):
+        yr = res80.retirement_years[idx]
+        max_e = res80.max_annual_expenses_real[idx]
+        assert max_e is not None and max_e > 0.0
+        surv_plan = replace(
+            p80,
+            assumptions=replace(p80.assumptions, retirement_year=yr),
+            people=(replace(p80.people[0], annual_expense_post_retirement=max_e * (1.0 - 1e-3)),),
+        )
+        fail_plan = replace(
+            p80,
+            assumptions=replace(p80.assumptions, retirement_year=yr),
+            people=(replace(p80.people[0], annual_expense_post_retirement=max_e * 1.02),),
+        )
+        assert monte_carlo.run_monte_carlo(surv_plan).success_rate >= 0.80
+        assert monte_carlo.run_monte_carlo(fail_plan).success_rate < 0.80
+
+    safe_from_curve = next(
+        (
+            yr
+            for yr, exp in zip(res80.retirement_years, res80.max_annual_expenses_real)
+            if exp is not None and exp >= res80.configured_annual_expense_real - 1e-4
+        ),
+        None,
+    )
+    assert safe_from_curve == monte_carlo.minimum_safe_retirement_year_mc(p80)
+
+
+def test_max_post_retirement_expenses_mc_hk_fast_path_matches_general_solver() -> None:
+    hk_single = _mc_plan(
+        start_year=2026,
+        retirement_year=2030,
+        end_year=2035,
+        inflation_rate=0.03,
+        num_simulations=200,
+        target_success_rate=0.85,
+        people=(
+            models.Person(
+                id="p1",
+                name="HK Single",
+                base_income=100_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=40_000.0,
+                annual_expense_post_retirement=120_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=1_000_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                        volatility_pre_retirement=0.15,
+                        volatility_post_retirement=0.10,
+                    ),
+                ),
+            ),
+        ),
+    )
+    acc = hk_single.people[0].accounts[0]
+    hk_split = replace(
+        hk_single,
+        people=(
+            replace(
+                hk_single.people[0],
+                accounts=(
+                    replace(acc, id="a1", name="Acc 1", balance=500_000.0, cost_basis=500_000.0, contribution_percent=0.5),
+                    replace(acc, id="a2", name="Acc 2", balance=500_000.0, cost_basis=500_000.0, contribution_percent=0.5),
+                ),
+            ),
+        ),
+    )
+
+    res_fast = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(hk_single)
+    res_general = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(hk_split)
+
+    for e_fast, e_gen in zip(res_fast.max_annual_expenses_real, res_general.max_annual_expenses_real):
+        assert e_fast is not None and e_gen is not None
+        assert e_fast == pytest.approx(e_gen, rel=1e-4)
+
+    for idx in (0, 5, len(res_fast.retirement_years) - 1):
+        yr = res_fast.retirement_years[idx]
+        max_e = res_fast.max_annual_expenses_real[idx]
+        assert max_e is not None
+        surv_plan = replace(
+            hk_single,
+            assumptions=replace(hk_single.assumptions, retirement_year=yr),
+            people=(replace(hk_single.people[0], annual_expense_post_retirement=max_e * (1.0 - 1e-4)),),
+        )
+        fail_plan = replace(
+            hk_single,
+            assumptions=replace(hk_single.assumptions, retirement_year=yr),
+            people=(replace(hk_single.people[0], annual_expense_post_retirement=max_e * 1.005),),
+        )
+        assert monte_carlo.run_monte_carlo(surv_plan).success_rate >= 0.85
+        assert monte_carlo.run_monte_carlo(fail_plan).success_rate < 0.85
+
+
+def test_max_post_retirement_expenses_mc_accumulation_failure_returns_none() -> None:
+    plan = _mc_plan(
+        start_year=2026,
+        retirement_year=2026,
+        end_year=2030,
+        inflation_rate=0.0,
+        num_simulations=100,
+        target_success_rate=0.90,
+        people=(
+            models.Person(
+                id="p1",
+                name="Deficit",
+                base_income=0.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=30_000.0,
+                annual_expense_post_retirement=10_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.0,
+                tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=60_000.0,
+                        cost_basis=60_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.04,
+                        return_rate_post_retirement=0.04,
+                        volatility_pre_retirement=0.20,
+                        volatility_post_retirement=0.10,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    res = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(plan)
+    assert res.max_annual_expenses_real[0] is not None and res.max_annual_expenses_real[0] > 0.0
+    assert res.max_annual_expenses_real[-2] is None
+    assert res.max_annual_expenses_real[-1] is None
+
+
+def test_max_post_retirement_expenses_mc_500_sims_60_year_runtime() -> None:
+    hk_default = replace(
+        constants.default_plan(),
+        monte_carlo=models.MonteCarloConfig(
+            enabled=True,
+            num_simulations=500,
+            target_success_rate=0.90,
+            seed=42,
+        ),
+    )
+    t0 = time.perf_counter()
+    res_hk = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(hk_default)
+    elapsed_hk = time.perf_counter() - t0
+    assert len(res_hk.retirement_years) == 61
+    assert elapsed_hk < 3.0, f"500-sim 61-yr HK MC max-expense sweep took {elapsed_hk:.2f}s (must be < 3.0s)"
+
+    us_ltcg = _mc_plan(
+        start_year=2026,
+        retirement_year=2046,
+        end_year=2086,
+        inflation_rate=0.03,
+        num_simulations=500,
+        target_success_rate=0.90,
+        people=(
+            models.Person(
+                id="p1",
+                name="US Retiree",
+                base_income=120_000.0,
+                base_income_currency="USD",
+                annual_expense_pre_retirement=50_000.0,
+                annual_expense_post_retirement=90_000.0,
+                annual_expense_currency="USD",
+                income_growth=0.03,
+                tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                accounts=(
+                    models.Account(
+                        id="a1",
+                        name="Brokerage",
+                        balance=1_000_000.0,
+                        cost_basis=500_000.0,
+                        currency="USD",
+                        return_rate_pre_retirement=0.07,
+                        return_rate_post_retirement=0.05,
+                        volatility_pre_retirement=0.15,
+                        volatility_post_retirement=0.10,
+                    ),
+                ),
+            ),
+        ),
+    )
+    t1 = time.perf_counter()
+    res_us = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(us_ltcg)
+    elapsed_us = time.perf_counter() - t1
+    assert len(res_us.retirement_years) == 61
+    assert elapsed_us < 3.0, f"500-sim 61-yr US LTCG MC max-expense sweep took {elapsed_us:.2f}s (must be < 3.0s)"
+
+    us_hk_tax_optimal = replace(
+        _mc_plan(
+            start_year=2026,
+            retirement_year=2046,
+            end_year=2086,
+            inflation_rate=0.03,
+            num_simulations=500,
+            target_success_rate=0.90,
+            people=(
+                models.Person(
+                    id="p1",
+                    name="US Retiree",
+                    base_income=120_000.0,
+                    base_income_currency="USD",
+                    annual_expense_pre_retirement=50_000.0,
+                    annual_expense_post_retirement=90_000.0,
+                    annual_expense_currency="USD",
+                    income_growth=0.03,
+                    tax_regime=models.TaxRegimeId.US_FEDERAL_2026,
+                    accounts=(
+                        models.Account(
+                            id="a1",
+                            name="US Brokerage",
+                            balance=600_000.0,
+                            cost_basis=250_000.0,
+                            currency="USD",
+                            return_rate_pre_retirement=0.07,
+                            return_rate_post_retirement=0.05,
+                            volatility_pre_retirement=0.15,
+                            volatility_post_retirement=0.10,
+                        ),
+                    ),
+                ),
+                models.Person(
+                    id="p2",
+                    name="HK Partner",
+                    base_income=80_000.0,
+                    base_income_currency="USD",
+                    annual_expense_pre_retirement=35_000.0,
+                    annual_expense_post_retirement=60_000.0,
+                    annual_expense_currency="USD",
+                    income_growth=0.03,
+                    tax_regime=models.TaxRegimeId.HK_SALARIES_2025_26,
+                    accounts=(
+                        models.Account(
+                            id="a2",
+                            name="HK Brokerage",
+                            balance=400_000.0,
+                            cost_basis=200_000.0,
+                            currency="USD",
+                            return_rate_pre_retirement=0.07,
+                            return_rate_post_retirement=0.05,
+                            volatility_pre_retirement=0.15,
+                            volatility_post_retirement=0.10,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        retirement_withdrawal_strategy=models.RetirementWithdrawalStrategy.TAX_OPTIMAL,
+    )
+    t2 = time.perf_counter()
+    res_opt = monte_carlo.maximum_post_retirement_expenses_by_retirement_year_mc(us_hk_tax_optimal)
+    elapsed_opt = time.perf_counter() - t2
+    print(
+        f"\n[MC 500-sim 61-yr runtimes] HK={elapsed_hk:.3f}s, "
+        f"US_LTCG={elapsed_us:.3f}s, US_HK_TAX_OPTIMAL={elapsed_opt:.3f}s"
+    )
+    assert len(res_opt.retirement_years) == 61
+    assert elapsed_opt < 5.0, (
+        f"500-sim 61-yr US+HK TAX_OPTIMAL MC max-expense sweep took {elapsed_opt:.2f}s (must be < 5.0s)"
+    )
+
 
 

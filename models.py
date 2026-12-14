@@ -209,6 +209,37 @@ class MonteCarloResult:
 
 
 @dataclass(frozen=True)
+class MaxExpenseByRetirementYearResult:
+    display_currency: str
+    start_year: int
+    inflation_rate: float
+    retirement_years: tuple[int, ...]
+    max_annual_expenses_real: tuple[float | None, ...]
+    configured_annual_expense_real: float
+    target_success_rate: float | None = None
+
+    def to_dataframe(
+        self,
+        display_units: DisplayUnits = DisplayUnits.REAL,
+    ) -> pd.DataFrame:
+        rows: list[dict[str, float | int]] = []
+        for yr, max_real in zip(self.retirement_years, self.max_annual_expenses_real):
+            factor = (
+                (1.0 + self.inflation_rate) ** (yr - self.start_year)
+                if display_units is DisplayUnits.NOMINAL
+                else 1.0
+            )
+            rows.append(
+                {
+                    "Retirement year": yr,
+                    "Max annual expense": math.nan if max_real is None else float(max_real) * factor,
+                    "Configured annual expense": float(self.configured_annual_expense_real) * factor,
+                }
+            )
+        return pd.DataFrame(rows)
+
+
+@dataclass(frozen=True)
 class AccountSummaryRow:
     person_id: str
     account_id: str
